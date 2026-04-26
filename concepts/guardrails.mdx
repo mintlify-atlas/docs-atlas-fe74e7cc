@@ -1,0 +1,250 @@
+---
+title: "Guardrails: validate inputs, outputs, and tool calls"
+description: "Add input, output, and tool guardrails using decorators. Covers GuardrailFunctionOutput, tripwire behavior, and parallel vs. blocking execution modes."
+---
+
+Guardrails let you validate user input and agent output without modifying the agent's core logic. A guardrail runs a check and returns a `GuardrailFunctionOutput`; if `tripwire_triggered` is `True`, the SDK halts the run immediately and raises an exception.
+
+A common use case is running a fast, cheap model to screen requests before an expensive model processes them—saving tokens and preventing misuse.
+
+## Types of guardrails
+
+<CardGroup cols={3}>
+  <Card title="Input guardrails" icon="shield-check">
+    Run on the first user input, before (or in parallel with) the first agent. Raise `InputGuardrailTripwireTriggered` on failure.
+  </Card>
+  <Card title="Output guardrails" icon="shield">
+    Run on the final agent output. Raise `OutputGuardrailTripwireTriggered` on failure.
+  </Card>
+  <Card title="Tool guardrails" icon="wrench">
+    Run before and after each `@function_tool` invocation. Can block, replace, or allow tool calls.
+  </Card>
+</CardGroup>
+
+## Workflow boundaries
+
+- **Input guardrails** run only for the first agent in the chain.
+- **Output guardrails** run only for the agent that produces the final output.
+- **Tool guardrails** run on every function-tool invocation throughout the entire workflow.
+
+<Note>
+  If you need checks around every custom function-tool call in a multi-agent workflow, use tool guardrails. Agent-level input/output guardrails only fire at the start and end of the full run.
+</Note>
+
+---
+
+## Input guardrails
+
+Use the `@input_guardrail` decorator to create an input guardrail from a function. The function receives the run context, the agent, and the user input, and must return a `GuardrailFunctionOutput`.
+
+```python
+from pydantic import BaseModel
+from agents import (
+    Agent,
+    GuardrailFunctionOutput,
+    InputGuardrailTripwireTriggered,
+    RunContextWrapper,
+    Runner,
+    TResponseInputItem,
+    input_guardrail,
+)
+
+class MathHomeworkOutput(BaseModel):
+    is_math_homework: bool
+    reasoning: str
+
+guardrail_agent = Agent(
+    name="Guardrail check",
+    instructions="Check if the user is asking you to do their math homework.",
+    output_type=MathHomeworkOutput,
+)
+
+@input_guardrail
+async def math_guardrail(
+    ctx: RunContextWrapper[None], agent: Agent, input: str | list[TResponseInputItem]
+) -> GuardrailFunctionOutput:
+    result = await Runner.run(guardrail_agent, input, context=ctx.context)
+    return GuardrailFunctionOutput(
+        output_info=result.final_output,
+        tripwire_triggered=result.final_output.is_math_homework,
+    )
+
+agent = Agent(
+    name="Customer support agent",
+    instructions="You are a customer support agent. You help customers with their questions.",
+    input_guardrails=[math_guardrail],
+)
+
+async def main():
+    try:
+        await Runner.run(agent, "Hello, can you help me solve for x: 2x + 3 = 11?")
+        print("Guardrail didn't trip - this is unexpected")
+    except InputGuardrailTripwireTriggered:
+        print("Math homework guardrail tripped")
+```
+
+### Execution modes
+
+Input guardrails support two execution modes:
+
+| Mode | Behavior | Best for |
+|---|---|---|
+| `run_in_parallel=True` (default) | Guardrail runs concurrently with the agent | Lowest latency; the agent may have already started if the guardrail fails |
+| `run_in_parallel=False` | Guardrail completes before the agent starts | Cost optimization; no tokens consumed if the guardrail trips |
+
+```python
+@input_guardrail(run_in_parallel=False)
+async def blocking_guardrail(
+    ctx: RunContextWrapper[None], agent: Agent, input: str | list[TResponseInputItem]
+) -> GuardrailFunctionOutput:
+    # Agent will not start until this completes.
+    is_off_topic = await check_topic(input)
+    return GuardrailFunctionOutput(
+        output_info={"is_off_topic": is_off_topic},
+        tripwire_triggered=is_off_topic,
+    )
+```
+
+---
+
+## Output guardrails
+
+Output guardrails run after the agent produces its final output. They receive the agent's output and can block it from being returned.
+
+```python
+from pydantic import BaseModel
+from agents import (
+    Agent,
+    GuardrailFunctionOutput,
+    OutputGuardrailTripwireTriggered,
+    RunContextWrapper,
+    Runner,
+    output_guardrail,
+)
+
+class MessageOutput(BaseModel):
+    response: str
+
+class MathOutput(BaseModel):
+    reasoning: str
+    is_math: bool
+
+guardrail_agent = Agent(
+    name="Guardrail check",
+    instructions="Check if the output includes any math.",
+    output_type=MathOutput,
+)
+
+@output_guardrail
+async def math_guardrail(
+    ctx: RunContextWrapper, agent: Agent, output: MessageOutput
+) -> GuardrailFunctionOutput:
+    result = await Runner.run(guardrail_agent, output.response, context=ctx.context)
+    return GuardrailFunctionOutput(
+        output_info=result.final_output,
+        tripwire_triggered=result.final_output.is_math,
+    )
+
+agent = Agent(
+    name="Customer support agent",
+    instructions="You are a customer support agent. You help customers with their questions.",
+    output_guardrails=[math_guardrail],
+    output_type=MessageOutput,
+)
+
+async def main():
+    try:
+        await Runner.run(agent, "Hello, can you help me solve for x: 2x + 3 = 11?")
+        print("Guardrail didn't trip - this is unexpected")
+    except OutputGuardrailTripwireTriggered:
+        print("Math output guardrail tripped")
+```
+
+<Note>
+  Output guardrails always run after the agent completes. They do not support `run_in_parallel`.
+</Note>
+
+---
+
+## Tool guardrails
+
+Tool guardrails attach directly to a `@function_tool` and run before and after each invocation. They use `ToolGuardrailFunctionOutput` instead of `GuardrailFunctionOutput`.
+
+```python
+import json
+from agents import (
+    Agent,
+    Runner,
+    ToolGuardrailFunctionOutput,
+    function_tool,
+    tool_input_guardrail,
+    tool_output_guardrail,
+)
+
+@tool_input_guardrail
+def block_secrets(data):
+    args = json.loads(data.context.tool_arguments or "{}")
+    if "sk-" in json.dumps(args):
+        return ToolGuardrailFunctionOutput.reject_content(
+            "Remove secrets before calling this tool."
+        )
+    return ToolGuardrailFunctionOutput.allow()
+
+@tool_output_guardrail
+def redact_output(data):
+    text = str(data.output or "")
+    if "sk-" in text:
+        return ToolGuardrailFunctionOutput.reject_content("Output contained sensitive data.")
+    return ToolGuardrailFunctionOutput.allow()
+
+@function_tool(
+    tool_input_guardrails=[block_secrets],
+    tool_output_guardrails=[redact_output],
+)
+def classify_text(text: str) -> str:
+    """Classify text for internal routing."""
+    return f"length:{len(text)}"
+
+agent = Agent(name="Classifier", tools=[classify_text])
+result = Runner.run_sync(agent, "hello world")
+print(result.final_output)
+```
+
+<Warning>
+  Tool guardrails apply only to function tools created with `@function_tool`. Hosted tools (`WebSearchTool`, `FileSearchTool`, etc.), handoffs, and `Agent.as_tool()` do not pass through the tool guardrail pipeline.
+</Warning>
+
+---
+
+## GuardrailFunctionOutput
+
+Every guardrail function returns a `GuardrailFunctionOutput`:
+
+```python
+@dataclass
+class GuardrailFunctionOutput:
+    output_info: Any        # Optional diagnostic data (logged, stored in result)
+    tripwire_triggered: bool  # True = halt the run and raise an exception
+```
+
+Use `output_info` to carry diagnostic details—for example, the reasoning from a classification model—so you can log or inspect them after the fact via `result.input_guardrail_results` or `result.output_guardrail_results`.
+
+---
+
+## RunConfig guardrails
+
+You can also attach guardrails globally via `RunConfig` to apply them to every run:
+
+```python
+from agents import Agent, Runner, RunConfig
+
+agent = Agent(name="Assistant", instructions="Be helpful.")
+result = Runner.run_sync(
+    agent,
+    "Help me with something",
+    run_config=RunConfig(
+        input_guardrails=[math_guardrail],
+        output_guardrails=[math_guardrail],
+    ),
+)
+```

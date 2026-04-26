@@ -1,0 +1,312 @@
+---
+title: "Model configuration, providers, and adapters"
+description: "Select OpenAI models, route across providers with MultiProvider, tune ModelSettings, use WebSocket transport, and add LiteLLM or Any-LLM adapters."
+---
+
+The Agents SDK ships with built-in support for OpenAI models and provides integration points for non-OpenAI providers. This page covers how to select and configure models, mix providers in a single workflow, use WebSocket transport, and reach for third-party adapters when the built-in paths are not enough.
+
+## OpenAI models
+
+The SDK supports two model shapes for OpenAI:
+
+<CardGroup cols={2}>
+  <Card title="OpenAIResponsesModel" icon="star">
+    **Recommended.** Calls the OpenAI Responses API. Supports all advanced features including hosted tools, streaming, sessions, and MCP.
+  </Card>
+  <Card title="OpenAIChatCompletionsModel" icon="message-square">
+    Calls the OpenAI Chat Completions API. Use when your provider does not support the Responses API.
+  </Card>
+</CardGroup>
+
+When you do not specify a model, the default is currently `gpt-4.1`. If you have access, `gpt-5.5` is recommended for higher quality.
+
+### Setting the default model
+
+<Tabs>
+  <Tab title="Environment variable">
+    ```bash
+    export OPENAI_DEFAULT_MODEL=gpt-5.5
+    python3 my_agent.py
+    ```
+  </Tab>
+  <Tab title="RunConfig">
+    ```python
+    from agents import Agent, RunConfig, Runner
+
+    agent = Agent(
+        name="Assistant",
+        instructions="You're a helpful agent.",
+    )
+
+    result = await Runner.run(
+        agent,
+        "Hello",
+        run_config=RunConfig(model="gpt-5.5"),
+    )
+    ```
+  </Tab>
+  <Tab title="Per-agent">
+    ```python
+    from agents import Agent, ModelSettings
+    from openai.types.shared import Reasoning
+
+    agent = Agent(
+        name="My Agent",
+        instructions="You're a helpful agent.",
+        model="gpt-5.5",
+        model_settings=ModelSettings(reasoning=Reasoning(effort="high"), verbosity="low"),
+    )
+    ```
+  </Tab>
+</Tabs>
+
+## ModelSettings
+
+Use `ModelSettings` to tune request parameters on a per-agent or per-run basis.
+
+```python
+from agents import Agent, ModelSettings
+
+research_agent = Agent(
+    name="Research agent",
+    model="gpt-5.5",
+    model_settings=ModelSettings(
+        temperature=0.1,
+        parallel_tool_calls=False,
+        truncation="auto",
+        store=True,
+        prompt_cache_retention="24h",
+        response_include=["web_search_call.action.sources"],
+        top_logprobs=5,
+    ),
+)
+```
+
+Common `ModelSettings` fields:
+
+| Field | Description |
+|---|---|
+| `temperature` | Sampling temperature. |
+| `top_p` | Nucleus sampling threshold. |
+| `tool_choice` | Force or restrict which tools the model may call. |
+| `parallel_tool_calls` | Allow or forbid multiple tool calls per turn. |
+| `truncation` | Set `"auto"` to let the Responses API drop oldest items on context overflow. |
+| `store` | Control server-side response storage. Required for session compaction flows. |
+| `prompt_cache_retention` | Keep cached prompt prefixes for a duration, e.g. `"24h"`. |
+| `response_include` | Request richer payloads such as `web_search_call.action.sources`. |
+| `extra_args` | Pass provider-specific or newer request fields not yet exposed at the top level. |
+
+## WebSocket transport
+
+By default, Responses API requests use HTTP. Opt in to WebSocket transport when lower latency matters.
+
+```python
+from agents import set_default_openai_responses_transport
+
+set_default_openai_responses_transport("websocket")
+```
+
+This affects all OpenAI Responses models resolved by the default OpenAI provider. For per-provider or per-run configuration:
+
+```python
+from agents import Agent, OpenAIProvider, RunConfig, Runner
+
+provider = OpenAIProvider(
+    use_responses_websocket=True,
+    # Optional; if omitted, OPENAI_WEBSOCKET_BASE_URL is used when set.
+    websocket_base_url="wss://your-proxy.example/v1",
+)
+
+agent = Agent(name="Assistant")
+result = await Runner.run(
+    agent,
+    "Hello",
+    run_config=RunConfig(model_provider=provider),
+)
+```
+
+<Note>
+WebSocket transport is the Responses API over WebSocket, not the Realtime API. Install the `websockets` package if it is not already in your environment.
+</Note>
+
+## Mixing models in one workflow
+
+You can assign different models to different agents in the same workflow. A smaller, faster model works well for triage; a larger model handles complex tasks.
+
+```python
+from agents import Agent, Runner, AsyncOpenAI, OpenAIChatCompletionsModel
+import asyncio
+
+spanish_agent = Agent(
+    name="Spanish agent",
+    instructions="You only speak Spanish.",
+    model="gpt-5-mini",
+)
+
+english_agent = Agent(
+    name="English agent",
+    instructions="You only speak English",
+    model=OpenAIChatCompletionsModel(
+        model="gpt-5-nano",
+        openai_client=AsyncOpenAI()
+    ),
+)
+
+triage_agent = Agent(
+    name="Triage agent",
+    instructions="Handoff to the appropriate agent based on the language of the request.",
+    handoffs=[spanish_agent, english_agent],
+    model="gpt-5.5",
+)
+
+async def main():
+    result = await Runner.run(triage_agent, input="Hola, ¿cómo estás?")
+    print(result.final_output)
+```
+
+<Warning>
+Stick to a single model shape (`OpenAIResponsesModel` or `OpenAIChatCompletionsModel`) within a workflow when possible. The two shapes support different feature sets and mixing them may cause runtime errors.
+</Warning>
+
+## MultiProvider for prefix-based routing
+
+Use `MultiProvider` when you need to route different model name prefixes to different providers in a single run.
+
+```python
+from agents import Agent, MultiProvider, RunConfig, Runner
+
+provider = MultiProvider(
+    openai_base_url="https://openrouter.ai/api/v1",
+    openai_api_key="...",
+    openai_use_responses_websocket=True,
+    openai_prefix_mode="model_id",
+    unknown_prefix_mode="model_id",
+)
+
+agent = Agent(
+    name="Assistant",
+    instructions="Be concise.",
+    model="openai/gpt-4.1",
+)
+
+result = await Runner.run(
+    agent,
+    "Hello",
+    run_config=RunConfig(model_provider=provider),
+)
+```
+
+`MultiProvider` key options:
+
+| Option | Description |
+|---|---|
+| `openai_prefix_mode` | `"strip"` (default) removes `openai/` before passing the model name; `"model_id"` passes the literal string. |
+| `unknown_prefix_mode` | `"error"` (default) raises `UserError` for unknown prefixes; `"model_id"` passes them through. |
+| `openai_use_responses_websocket` | Enable WebSocket transport for the OpenAI sub-provider. |
+
+## Non-OpenAI providers
+
+Three built-in integration points are available before reaching for a third-party adapter:
+
+```python
+from agents import Agent, AsyncOpenAI, OpenAIChatCompletionsModel, set_tracing_disabled
+
+set_tracing_disabled(disabled=True)
+
+client = AsyncOpenAI(api_key="Api_Key", base_url="Base URL of Provider")
+model = OpenAIChatCompletionsModel(model="Model_Name", openai_client=client)
+
+agent = Agent(name="Helping Agent", instructions="You are a Helping Agent", model=model)
+```
+
+| Approach | Scope | Use it when |
+|---|---|---|
+| `set_default_openai_client` | Global default | One OpenAI-compatible endpoint should be the default for most agents. |
+| `ModelProvider` via `RunConfig` | Per run | One custom provider should apply to a single run. |
+| `Agent.model` | Per agent | Different agents need different providers or concrete model objects. |
+
+## Third-party adapters
+
+Reach for a third-party adapter only when the built-in integration points are not enough.
+
+<AccordionGroup>
+  <Accordion title="LiteLLM">
+    Install `openai-agents[litellm]` and use `litellm/...` model names or `LitellmModel` directly.
+
+    ```python
+    # Install: pip install openai-agents[litellm]
+    from agents.extensions.models.litellm_model import LitellmModel
+    from agents import Agent
+
+    agent = Agent(
+        name="Assistant",
+        model=LitellmModel(model="anthropic/claude-3-5-sonnet-20241022", api_key="..."),
+    )
+    ```
+
+    Some LiteLLM-backed providers do not populate usage metrics by default. Pass `ModelSettings(include_usage=True)` to enable usage reporting.
+  </Accordion>
+
+  <Accordion title="Any-LLM">
+    Install `openai-agents[any-llm]` and use `any-llm/...` model names, `AnyLLMModel`, or `AnyLLMProvider`.
+
+    ```python
+    # Install: pip install openai-agents[any-llm]
+    from agents.extensions.models.any_llm_model import AnyLLMModel
+    from agents import Agent
+
+    agent = Agent(
+        name="Assistant",
+        model=AnyLLMModel(model="your-provider/your-model-name", api_key="..."),
+    )
+    ```
+
+    Pass `api="responses"` or `api="chat_completions"` to pin the model surface explicitly.
+  </Accordion>
+</AccordionGroup>
+
+<Note>
+Third-party adapters add a compatibility layer between the SDK and the upstream provider. Feature support and request semantics vary by provider. Validate structured outputs, tool calling, and usage reporting before shipping.
+</Note>
+
+## Runner-managed retries
+
+Retries are opt-in. Configure them via `ModelSettings(retry=...)`.
+
+```python
+from agents import Agent, ModelRetrySettings, ModelSettings, retry_policies
+
+agent = Agent(
+    name="Assistant",
+    model="gpt-5.5",
+    model_settings=ModelSettings(
+        retry=ModelRetrySettings(
+            max_retries=4,
+            backoff={
+                "initial_delay": 0.5,
+                "max_delay": 5.0,
+                "multiplier": 2.0,
+                "jitter": True,
+            },
+            policy=retry_policies.any(
+                retry_policies.provider_suggested(),
+                retry_policies.retry_after(),
+                retry_policies.network_error(),
+                retry_policies.http_status([408, 409, 429, 500, 502, 503, 504]),
+            ),
+        )
+    ),
+)
+```
+
+Available policy helpers on `retry_policies`:
+
+| Helper | Behavior |
+|---|---|
+| `never()` | Always opts out. |
+| `provider_suggested()` | Follows provider retry advice when available. |
+| `network_error()` | Matches transient transport and timeout failures. |
+| `http_status([...])` | Matches selected HTTP status codes. |
+| `retry_after()` | Retries only when a retry-after hint is available. |
+| `any(...)` | Retries when any nested policy opts in. |
+| `all(...)` | Retries only when every nested policy opts in. |

@@ -1,0 +1,135 @@
+---
+title: "Examples: Sample Implementations by Category"
+description: "Runnable code samples organized by category: agent patterns, basic usage, tools, memory, MCP, realtime, voice, sandbox, and multi-agent research workflows."
+---
+
+The [examples directory](https://github.com/openai/openai-agents-python/tree/main/examples) in the repository contains runnable sample implementations organized by feature area. Each category demonstrates a distinct set of SDK capabilities, from foundational patterns to full multi-agent research workflows.
+
+## Agent patterns
+
+<CardGroup cols={2}>
+  <Card title="agent_patterns" icon="diagram-project" href="https://github.com/openai/openai-agents-python/tree/main/examples/agent_patterns">
+    Common agent design patterns including deterministic workflows, agents as tools, parallel execution, conditional tool usage, input/output guardrails, LLM-as-a-judge, routing, and human-in-the-loop with tool approval and state serialization.
+  </Card>
+  <Card title="Streaming guardrails" icon="shield" href="https://github.com/openai/openai-agents-python/blob/main/examples/agent_patterns/streaming_guardrails.py">
+    Guardrails that evaluate agent output incrementally as it streams, before the full response is complete.
+  </Card>
+  <Card title="Human in the loop" icon="user-check" href="https://github.com/openai/openai-agents-python/blob/main/examples/agent_patterns/human_in_the_loop.py">
+    Pause a run for human approval of tool calls, then resume from serialized `RunState`.
+  </Card>
+  <Card title="Forcing tool use" icon="wrench" href="https://github.com/openai/openai-agents-python/blob/main/examples/agent_patterns/forcing_tool_use.py">
+    Different strategies for requiring the model to call a specific tool.
+  </Card>
+</CardGroup>
+
+## Basic usage
+
+<CardGroup cols={2}>
+  <Card title="basic" icon="circle-play" href="https://github.com/openai/openai-agents-python/tree/main/examples/basic">
+    Foundational capabilities: hello world (default model, GPT-5, open-weight), lifecycle management, dynamic system prompts, basic tool usage, tool guardrails, image tool output, streaming outputs, prompt templates, file handling, and usage tracking.
+  </Card>
+  <Card title="WebSocket streaming" icon="wifi" href="https://github.com/openai/openai-agents-python/blob/main/examples/basic/stream_ws.py">
+    Responses WebSocket transport with a shared session helper across turns. Covers streaming, tools, approvals, and follow-up turns.
+  </Card>
+  <Card title="Retry settings" icon="rotate" href="https://github.com/openai/openai-agents-python/blob/main/examples/basic/retry.py">
+    Runner-managed retry settings including a third-party adapter example via LiteLLM.
+  </Card>
+  <Card title="Lifecycle hooks" icon="bell" href="https://github.com/openai/openai-agents-python/blob/main/examples/basic/lifecycle_example.py">
+    Run hooks and agent hooks covering the full lifecycle callback surface.
+  </Card>
+</CardGroup>
+
+## Tools
+
+<CardGroup cols={2}>
+  <Card title="tools" icon="toolbox" href="https://github.com/openai/openai-agents-python/tree/main/examples/tools">
+    Hosted tools and experimental Codex tooling: web search, file search, code interpreter, apply patch, shell execution with approval callbacks, hosted container shell with inline and referenced skills, tool search with namespaces, computer use, and image generation.
+  </Card>
+  <Card title="Shell with human-in-the-loop" icon="terminal" href="https://github.com/openai/openai-agents-python/blob/main/examples/tools/shell_human_in_the_loop.py">
+    Shell tool with interruption-based approvals for each command before execution.
+  </Card>
+  <Card title="Apply patch" icon="file-pen" href="https://github.com/openai/openai-agents-python/blob/main/examples/tools/apply_patch.py">
+    File editing via the apply patch tool with an approval flow before changes land.
+  </Card>
+  <Card title="Local shell with skills" icon="code-branch" href="https://github.com/openai/openai-agents-python/blob/main/examples/tools/local_shell_skill.py">
+    Local shell combined with skill discovery for structured task guidance.
+  </Card>
+</CardGroup>
+
+## Memory and sessions
+
+<CardGroup cols={2}>
+  <Card title="memory" icon="database" href="https://github.com/openai/openai-agents-python/tree/main/examples/memory">
+    Session storage backends: SQLite, Redis, SQLAlchemy, Dapr state store, encrypted session, OpenAI Conversations, Responses compaction, and file-backed storage. Includes human-in-the-loop examples for each backend.
+  </Card>
+  <Card title="SQLite session" icon="table" href="https://github.com/openai/openai-agents-python/blob/main/examples/memory/sqlite_session.py">
+    Persist conversation history in SQLite and resume across process restarts.
+  </Card>
+  <Card title="OpenAI Conversations" icon="comments" href="https://github.com/openai/openai-agents-python/blob/main/examples/memory/openai_session.py">
+    Server-managed conversation storage using OpenAI's Conversations API.
+  </Card>
+  <Card title="HITL across sessions" icon="arrows-rotate" href="https://github.com/openai/openai-agents-python/blob/main/examples/memory/hitl_session_scenario.py">
+    Human-in-the-loop approval and rejection flow that survives process restarts via session storage.
+  </Card>
+</CardGroup>
+
+## MCP (Model Context Protocol)
+
+<CardGroup cols={2}>
+  <Card title="mcp" icon="plug" href="https://github.com/openai/openai-agents-python/tree/main/examples/mcp">
+    Local MCP servers: filesystem, Git, prompt server, SSE, streamable HTTP. Also covers SSE and HTTP remote connections, custom HTTP client factories, prefetching all tools, MCPServerManager with FastAPI, and tool filtering.
+  </Card>
+  <Card title="hosted_mcp" icon="cloud" href="https://github.com/openai/openai-agents-python/tree/main/examples/hosted_mcp">
+    Hosted MCP via the OpenAI Responses API: simple usage without approval, MCP connectors such as Google Calendar, and human-in-the-loop with interruption-based approvals.
+  </Card>
+</CardGroup>
+
+## Realtime and voice
+
+<CardGroup cols={2}>
+  <Card title="realtime" icon="radio" href="https://github.com/openai/openai-agents-python/tree/main/examples/realtime">
+    Web application patterns with structured text and image messages, command-line audio loops, Twilio Media Streams integration over WebSocket, and Twilio SIP integration using the Realtime Calls API attach flow.
+  </Card>
+  <Card title="voice" icon="microphone" href="https://github.com/openai/openai-agents-python/tree/main/examples/voice">
+    Voice agents using OpenAI TTS and STT models, including streamed voice examples and a live microphone demo.
+  </Card>
+</CardGroup>
+
+## Sandbox agents
+
+<CardGroup cols={2}>
+  <Card title="sandbox" icon="box" href="https://github.com/openai/openai-agents-python/tree/main/examples/sandbox">
+    Sandbox agent examples: Unix-local and Docker coding tasks, memory with local snapshots, handoffs between sandbox agents, agent-as-tool composition, tax preparation with skills, and hosted provider integrations.
+  </Card>
+  <Card title="sandbox/extensions" icon="puzzle-piece" href="https://github.com/openai/openai-agents-python/tree/main/examples/sandbox/extensions">
+    Hosted sandbox clients: Blaxel, Cloudflare, Daytona, E2B, Modal, Runloop, and Vercel runner examples.
+  </Card>
+</CardGroup>
+
+## Research and domain workflows
+
+<CardGroup cols={2}>
+  <Card title="research_bot" icon="magnifying-glass" href="https://github.com/openai/openai-agents-python/tree/main/examples/research_bot">
+    A deep research clone demonstrating complex multi-agent research workflows with parallelism and synthesis.
+  </Card>
+  <Card title="financial_research_agent" icon="chart-line" href="https://github.com/openai/openai-agents-python/tree/main/examples/financial_research_agent">
+    Structured research workflow with agents and tools for financial data analysis.
+  </Card>
+  <Card title="customer_service" icon="headset" href="https://github.com/openai/openai-agents-python/tree/main/examples/customer_service">
+    An airline customer service system demonstrating multi-agent handoffs and domain-specific tooling.
+  </Card>
+  <Card title="handoffs" icon="arrow-right-arrow-left" href="https://github.com/openai/openai-agents-python/tree/main/examples/handoffs">
+    Practical handoff examples with message filtering, including streaming variants.
+  </Card>
+</CardGroup>
+
+## Additional categories
+
+<CardGroup cols={2}>
+  <Card title="model_providers" icon="server" href="https://github.com/openai/openai-agents-python/tree/main/examples/model_providers">
+    Non-OpenAI models with the SDK: custom providers and third-party adapters such as LiteLLM.
+  </Card>
+  <Card title="reasoning_content" icon="brain" href="https://github.com/openai/openai-agents-python/tree/main/examples/reasoning_content">
+    Working with reasoning content in streamed and non-streamed Runner runs, and via OSS models through OpenRouter.
+  </Card>
+</CardGroup>

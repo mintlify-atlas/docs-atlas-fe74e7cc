@@ -1,0 +1,149 @@
+{
+  "projectType": "framework",
+  "projectName": "OpenAI Agents SDK",
+  "projectDescription": "A lightweight, production-ready Python framework for building multi-agent workflows with tools, guardrails, tracing, and voice support.",
+  "theme": "luma",
+  "primaryColor": "#10a37f",
+  "lightColor": "#f0faf6",
+  "darkColor": "#0d8a6c",
+  "navigation": {
+    "tabs": [
+      {
+        "tab": "Documentation",
+        "groups": [
+          {
+            "group": "Get Started",
+            "pages": [
+              "introduction",
+              "quickstart",
+              "configuration"
+            ]
+          },
+          {
+            "group": "Core Concepts",
+            "pages": [
+              "concepts/agents",
+              "concepts/running-agents",
+              "concepts/tools",
+              "concepts/guardrails",
+              "concepts/handoffs",
+              "concepts/sessions",
+              "concepts/results"
+            ]
+          },
+          {
+            "group": "Advanced Features",
+            "pages": [
+              "advanced/multi-agent",
+              "advanced/context",
+              "advanced/streaming",
+              "advanced/human-in-the-loop",
+              "advanced/mcp",
+              "advanced/models",
+              "advanced/tracing"
+            ]
+          },
+          {
+            "group": "Specialized Agents",
+            "pages": [
+              "specialized/sandbox-agents",
+              "specialized/realtime-agents",
+              "specialized/voice-agents"
+            ]
+          },
+          {
+            "group": "Resources",
+            "pages": [
+              "resources/examples",
+              "resources/visualization",
+              "resources/changelog"
+            ]
+          }
+        ]
+      },
+      {
+        "tab": "API Reference",
+        "groups": [
+          {
+            "group": "Core",
+            "pages": [
+              "api-reference/agent",
+              "api-reference/runner",
+              "api-reference/run-config",
+              "api-reference/run-state",
+              "api-reference/tools",
+              "api-reference/guardrails",
+              "api-reference/handoffs"
+            ]
+          },
+          {
+            "group": "Models & Tracing",
+            "pages": [
+              "api-reference/models",
+              "api-reference/tracing",
+              "api-reference/items",
+              "api-reference/results"
+            ]
+          },
+          {
+            "group": "Extensions",
+            "pages": [
+              "api-reference/sessions",
+              "api-reference/realtime",
+              "api-reference/voice",
+              "api-reference/sandbox"
+            ]
+          }
+        ]
+      }
+    ]
+  },
+  "keyFeatures": [
+    "Agent loop with automatic tool invocation and multi-turn conversation management",
+    "Multi-agent orchestration via handoffs and agents-as-tools",
+    "Sandbox agents for running tasks in isolated workspaces with real file systems",
+    "Built-in guardrails for input/output validation and safety checks",
+    "Function tools with automatic Pydantic schema generation",
+    "Model Context Protocol (MCP) server integration",
+    "Sessions for persistent conversation history across turns",
+    "Human-in-the-loop support for agent interruptions and approvals",
+    "Built-in tracing for debugging, evaluation, and fine-tuning",
+    "Realtime voice agents with gpt-realtime-1.5",
+    "Provider-agnostic: supports OpenAI Responses API, Chat Completions, and 100+ LLMs via LiteLLM"
+  ],
+  "publicApiSurface": [
+    "Agent",
+    "Runner",
+    "RunConfig",
+    "RunState",
+    "RunResult",
+    "RunResultStreaming",
+    "function_tool",
+    "FunctionTool",
+    "FileSearchTool",
+    "WebSearchTool",
+    "CodeInterpreterTool",
+    "ComputerTool",
+    "HostedMCPTool",
+    "ShellTool",
+    "handoff",
+    "Handoff",
+    "InputGuardrail",
+    "OutputGuardrail",
+    "input_guardrail",
+    "output_guardrail",
+    "Session",
+    "SessionABC",
+    "ModelSettings",
+    "OpenAIProvider",
+    "MultiProvider",
+    "trace",
+    "agent_span",
+    "custom_span",
+    "TracingProcessor",
+    "SandboxAgent",
+    "set_default_openai_key",
+    "set_default_openai_client",
+    "set_default_openai_api"
+  ]
+}

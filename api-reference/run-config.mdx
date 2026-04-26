@@ -1,0 +1,226 @@
+---
+title: "RunConfig — OpenAI Agents SDK run configuration"
+description: "Reference for RunConfig fields: model, guardrails, tracing, session, handoff history, and sandbox settings applied across an entire agent run."
+---
+
+`RunConfig` holds global settings that apply to an entire agent run. Pass an instance to `Runner.run()`, `Runner.run_sync()`, or `Runner.run_streamed()` via the `run_config` parameter. When omitted, a default `RunConfig()` is used.
+
+```python
+from agents import Agent, Runner, RunConfig
+
+config = RunConfig(
+    model="gpt-4.1",
+    max_turns=20,
+    workflow_name="My workflow",
+)
+result = await Runner.run(agent, "Hello", run_config=config)
+```
+
+## Fields
+
+<ParamField path="model" type="str | Model | None" default="None">
+  Override the model for every agent in the run. When set, this takes precedence over each agent's `model` field. The `model_provider` must be able to resolve the given string name.
+</ParamField>
+
+<ParamField path="model_provider" type="ModelProvider" default="MultiProvider()">
+  Resolves string model names to `Model` implementations. Defaults to `MultiProvider`, which routes to OpenAI. Supply a custom provider to use other backends.
+</ParamField>
+
+<ParamField path="model_settings" type="ModelSettings | None" default="None">
+  Global model tuning parameters. Any non-`None` fields override the corresponding per-agent `model_settings` values.
+</ParamField>
+
+<ParamField path="input_guardrails" type="list[InputGuardrail[Any]] | None" default="None">
+  Additional input guardrails applied to the initial run input, alongside any guardrails configured on the starting agent.
+</ParamField>
+
+<ParamField path="output_guardrails" type="list[OutputGuardrail[Any]] | None" default="None">
+  Additional output guardrails applied to the final run output, alongside any guardrails on the producing agent.
+</ParamField>
+
+<ParamField path="handoff_input_filter" type="HandoffInputFilter | None" default="None">
+  A global filter applied to inputs when handing off between agents. If the `Handoff` object also has an `input_filter`, the handoff-level filter takes precedence. Not supported with server-managed conversations (`conversation_id`, `previous_response_id`, or `auto_previous_response_id`).
+</ParamField>
+
+<ParamField path="nest_handoff_history" type="bool" default="False">
+  Opt-in beta: before handing off, collapse the prior run history into a single assistant message so the next agent sees a compact transcript. Server-managed conversations disable this automatically with a warning.
+</ParamField>
+
+<ParamField path="handoff_history_mapper" type="HandoffHistoryMapper | None" default="None">
+  Custom function `(list[TResponseInputItem]) -> list[TResponseInputItem]` that receives the full normalized transcript and returns the input to pass to the next agent. Only runs when `nest_handoff_history` is `True`. When `None`, uses `default_handoff_history_mapper`.
+</ParamField>
+
+<ParamField path="tracing_disabled" type="bool" default="False">
+  When `True`, no trace or span data is emitted for the run.
+</ParamField>
+
+<ParamField path="tracing" type="TracingConfig | None" default="None">
+  Fine-grained tracing configuration including exporter, sampler, and API key.
+</ParamField>
+
+<ParamField path="trace_include_sensitive_data" type="bool" default="True">
+  When `True`, span payloads include tool inputs/outputs and LLM generations. Set to `False` to keep spans but redact content. Defaults to `True`, or can be overridden by setting the `OPENAI_AGENTS_TRACE_INCLUDE_SENSITIVE_DATA` environment variable to `false`.
+</ParamField>
+
+<ParamField path="workflow_name" type="str" default='"Agent workflow"'>
+  Logical name for the run, used as the trace workflow name. Examples: `"Code generation workflow"`, `"Customer support agent"`.
+</ParamField>
+
+<ParamField path="trace_id" type="str | None" default="None">
+  Custom trace ID. When `None`, the SDK generates a new ID automatically.
+</ParamField>
+
+<ParamField path="group_id" type="str | None" default="None">
+  Groups multiple traces from the same conversation or process (e.g. a chat thread ID). Useful for linking traces in the dashboard.
+</ParamField>
+
+<ParamField path="trace_metadata" type="dict[str, Any] | None" default="None">
+  Arbitrary key-value metadata attached to the trace.
+</ParamField>
+
+<ParamField path="session_input_callback" type="SessionInputCallback | None" default="None">
+  Controls how session history is combined with new input.
+  - `None` (default): new input is appended to session history.
+  - Callable: receives `(history, new_input)` and returns the merged item list.
+</ParamField>
+
+<ParamField path="call_model_input_filter" type="CallModelInputFilter | None" default="None">
+  Callback `(CallModelData) -> ModelInputData` invoked immediately before each model call. Use it to trim, transform, or augment the instructions and input items sent to the model.
+
+  ```python
+  def trim_input(data):
+      # Keep only the last 20 items to stay within context limits
+      return ModelInputData(
+          input=data.model_data.input[-20:],
+          instructions=data.model_data.instructions,
+      )
+
+  config = RunConfig(call_model_input_filter=trim_input)
+  ```
+</ParamField>
+
+<ParamField path="tool_error_formatter" type="ToolErrorFormatter | None" default="None">
+  Callback `(ToolErrorFormatterArgs) -> str | None` that formats tool error messages returned to the model. Return `None` to use the SDK default message.
+</ParamField>
+
+<ParamField path="session_settings" type="SessionSettings | None" default="None">
+  Override session-level defaults (e.g. number of items to retrieve). Non-`None` fields take precedence over the session's own settings.
+</ParamField>
+
+<ParamField path="reasoning_item_id_policy" type='"preserve" | "omit" | None' default="None">
+  Controls how reasoning item IDs appear in the next-turn model input.
+  - `None` / `"preserve"` — keep IDs as-is (default).
+  - `"omit"` — strip reasoning item IDs from model input built by the runner.
+</ParamField>
+
+<ParamField path="sandbox" type="SandboxRunConfig | None" default="None">
+  Optional sandbox runtime configuration for `SandboxAgent` execution.
+</ParamField>
+
+## Related types
+
+### `ModelInputData`
+
+Container for the data sent to the model on each call.
+
+<ResponseField name="input" type="list[TResponseInputItem]" required>
+  The input items (conversation history) sent to the model.
+</ResponseField>
+
+<ResponseField name="instructions" type="str | None" required>
+  The system prompt sent to the model.
+</ResponseField>
+
+### `CallModelData`
+
+Passed to `call_model_input_filter` before each model call.
+
+<ResponseField name="model_data" type="ModelInputData" required>
+  The instructions and input items about to be sent.
+</ResponseField>
+
+<ResponseField name="agent" type="Agent[TContext]" required>
+  The agent currently executing.
+</ResponseField>
+
+<ResponseField name="context" type="TContext | None" required>
+  The current run context.
+</ResponseField>
+
+### `ToolErrorFormatterArgs`
+
+Passed to `tool_error_formatter` when a tool error needs formatting.
+
+<ResponseField name="kind" type='"approval_rejected"' required>
+  The category of error being formatted.
+</ResponseField>
+
+<ResponseField name="tool_type" type='"function" | "computer" | "shell" | "apply_patch" | "custom"' required>
+  The tool runtime that produced the error.
+</ResponseField>
+
+<ResponseField name="tool_name" type="str" required>
+  Name of the tool that produced the error.
+</ResponseField>
+
+<ResponseField name="call_id" type="str" required>
+  Unique identifier for the tool call.
+</ResponseField>
+
+<ResponseField name="default_message" type="str" required>
+  The SDK default message for this error kind.
+</ResponseField>
+
+<ResponseField name="run_context" type="RunContextWrapper[TContext]" required>
+  The active run context.
+</ResponseField>
+
+### `DEFAULT_MAX_TURNS`
+
+The default value for `max_turns`: `10`. Import it as `from agents import DEFAULT_MAX_TURNS`.
+
+## Usage examples
+
+### Model override with tracing
+
+```python
+from agents import RunConfig
+
+config = RunConfig(
+    model="gpt-4.1-mini",
+    workflow_name="Lightweight pipeline",
+    group_id="thread_abc123",
+    trace_metadata={"env": "production"},
+)
+```
+
+### Custom input filter to limit context length
+
+```python
+from agents import RunConfig
+from agents.run_config import ModelInputData, CallModelData
+
+def keep_last_n(data: CallModelData, n: int = 30) -> ModelInputData:
+    return ModelInputData(
+        input=data.model_data.input[-n:],
+        instructions=data.model_data.instructions,
+    )
+
+config = RunConfig(call_model_input_filter=lambda d: keep_last_n(d, 30))
+```
+
+### Global output guardrails
+
+```python
+from agents import RunConfig, output_guardrail, GuardrailFunctionOutput
+
+@output_guardrail
+def no_pii(ctx, agent, output):
+    has_pii = "SSN" in str(output) or "credit card" in str(output).lower()
+    return GuardrailFunctionOutput(
+        output_info={"has_pii": has_pii},
+        tripwire_triggered=has_pii,
+    )
+
+config = RunConfig(output_guardrails=[no_pii])
+```

@@ -1,0 +1,370 @@
+---
+title: "Tracing: spans, processors, and global configuration"
+description: "Reference for trace() and span factory functions, the TracingProcessor interface, Trace and Span types, and global tracing control functions."
+---
+
+The SDK includes a built-in tracing system that records agent runs, model calls, tool invocations, and handoffs as structured spans. Traces are exported to the OpenAI platform by default, but you can attach custom processors to send data anywhere.
+
+---
+
+## `trace()`
+
+```python
+from agents import trace
+```
+
+Create a new trace context. Use as a context manager or call `start()` / `finish()` manually.
+
+```python
+def trace(
+    workflow_name: str,
+    trace_id: str | None = None,
+    group_id: str | None = None,
+    metadata: dict[str, Any] | None = None,
+    tracing: TracingConfig | None = None,
+    disabled: bool = False,
+) -> Trace
+```
+
+<ParamField path="workflow_name" type="str" required>
+  Human-readable name for the workflow. Shown in the OpenAI tracing dashboard. For example: `"customer_support_agent"`.
+</ParamField>
+
+<ParamField path="trace_id" type="str | None">
+  Explicit trace ID. If omitted, one is generated automatically. Use `gen_trace_id()` to produce a correctly formatted ID.
+</ParamField>
+
+<ParamField path="group_id" type="str | None">
+  Grouping identifier to link multiple traces from the same conversation or session (for example, a chat thread ID).
+</ParamField>
+
+<ParamField path="metadata" type="dict[str, Any] | None">
+  Arbitrary metadata to attach to the trace.
+</ParamField>
+
+<ParamField path="disabled" type="bool" default="False">
+  When `True`, returns a no-op `Trace` that records nothing.
+</ParamField>
+
+### Example
+
+```python
+from agents import trace, Runner, Agent
+
+agent = Agent(name="assistant", model="gpt-4.1")
+
+with trace("order_processing", group_id="session_123"):
+    result = await Runner.run(agent, "Process order #42")
+```
+
+---
+
+## Span factory functions
+
+All span factory functions return a `Span` instance. Use them as context managers or call `start()` / `finish()` manually. If no `parent` is provided, the span automatically nests under the currently active trace or span.
+
+### `agent_span()`
+
+Records an agent invocation.
+
+```python
+def agent_span(
+    name: str,
+    handoffs: list[str] | None = None,
+    tools: list[str] | None = None,
+    output_type: str | None = None,
+    span_id: str | None = None,
+    parent: Trace | Span[Any] | None = None,
+    disabled: bool = False,
+) -> Span[AgentSpanData]
+```
+
+<ParamField path="name" type="str" required>
+  The agent's name.
+</ParamField>
+
+<ParamField path="handoffs" type="list[str] | None">
+  Names of agents this agent can hand off to.
+</ParamField>
+
+<ParamField path="tools" type="list[str] | None">
+  Names of tools available to the agent.
+</ParamField>
+
+<ParamField path="output_type" type="str | None">
+  The name of the output type produced by the agent.
+</ParamField>
+
+### `function_span()`
+
+Records a function tool call.
+
+```python
+def function_span(
+    name: str,
+    input: str | None = None,
+    output: str | None = None,
+    span_id: str | None = None,
+    parent: Trace | Span[Any] | None = None,
+    disabled: bool = False,
+) -> Span[FunctionSpanData]
+```
+
+### `generation_span()`
+
+Records a model generation, including inputs, outputs, model name, configuration, and usage.
+
+```python
+def generation_span(
+    input: Sequence[Mapping[str, Any]] | None = None,
+    output: Sequence[Mapping[str, Any]] | None = None,
+    model: str | None = None,
+    model_config: Mapping[str, Any] | None = None,
+    usage: dict[str, Any] | None = None,
+    span_id: str | None = None,
+    parent: Trace | Span[Any] | None = None,
+    disabled: bool = False,
+) -> Span[GenerationSpanData]
+```
+
+### `custom_span()`
+
+Records arbitrary user-defined data.
+
+```python
+def custom_span(
+    name: str,
+    data: dict[str, Any] | None = None,
+    span_id: str | None = None,
+    parent: Trace | Span[Any] | None = None,
+    disabled: bool = False,
+) -> Span[CustomSpanData]
+```
+
+### Other span types
+
+| Function | Span data type | Purpose |
+|----------|---------------|---------|
+| `response_span()` | `ResponseSpanData` | Records an OpenAI Responses API response |
+| `handoff_span()` | `HandoffSpanData` | Records an agent handoff |
+| `guardrail_span()` | `GuardrailSpanData` | Records a guardrail evaluation |
+| `task_span()` | `TaskSpanData` | Records one top-level `Runner.run()` invocation |
+| `turn_span()` | `TurnSpanData` | Records one agent loop turn |
+| `transcription_span()` | `TranscriptionSpanData` | Records a speech-to-text transcription |
+| `speech_span()` | `SpeechSpanData` | Records a text-to-speech conversion |
+| `speech_group_span()` | `SpeechGroupSpanData` | Groups related speech spans |
+| `mcp_tools_span()` | `MCPListToolsSpanData` | Records an MCP server tool-list call |
+
+---
+
+## `Trace`
+
+```python
+from agents.tracing import Trace
+```
+
+Represents a complete end-to-end workflow containing related spans. Use as a context manager.
+
+### Properties
+
+<ResponseField name="trace_id" type="str">
+  Unique identifier for the trace. Format: `trace_<32 alphanumeric chars>`.
+</ResponseField>
+
+<ResponseField name="name" type="str">
+  The workflow name passed to `trace()`.
+</ResponseField>
+
+<ResponseField name="tracing_api_key" type="str | None">
+  The API key used when exporting this trace.
+</ResponseField>
+
+### Methods
+
+<ResponseField name="start" type="method">
+  ```python
+  def start(self, mark_as_current: bool = False)
+  ```
+  Start the trace and optionally set it as the active trace in the current execution context.
+</ResponseField>
+
+<ResponseField name="finish" type="method">
+  ```python
+  def finish(self, reset_current: bool = False)
+  ```
+  Finish the trace. Call after all spans have completed.
+</ResponseField>
+
+<ResponseField name="export" type="method">
+  ```python
+  def export(self) -> dict[str, Any] | None
+  ```
+  Serialize trace metadata to a dictionary for transport or persistence.
+</ResponseField>
+
+---
+
+## `Span`
+
+```python
+from agents.tracing import Span
+```
+
+`Span[TSpanData]` is a generic class representing a single operation within a trace. Use as a context manager.
+
+### Properties
+
+<ResponseField name="trace_id" type="str">
+  ID of the trace this span belongs to.
+</ResponseField>
+
+<ResponseField name="span_id" type="str">
+  Unique identifier for this span.
+</ResponseField>
+
+<ResponseField name="parent_id" type="str | None">
+  ID of the parent span, or `None` for root spans.
+</ResponseField>
+
+<ResponseField name="span_data" type="TSpanData">
+  Operation-specific data for this span (for example, `AgentSpanData`, `GenerationSpanData`).
+</ResponseField>
+
+<ResponseField name="error" type="SpanError | None">
+  Any error recorded during span execution.
+</ResponseField>
+
+<ResponseField name="started_at" type="str | None">
+  ISO 8601 timestamp of when the span started.
+</ResponseField>
+
+<ResponseField name="ended_at" type="str | None">
+  ISO 8601 timestamp of when the span finished.
+</ResponseField>
+
+### Methods
+
+<ResponseField name="set_error" type="method">
+  ```python
+  def set_error(self, error: SpanError) -> None
+  ```
+  Record an error on the span. `SpanError` is a `TypedDict` with `message: str` and `data: dict | None`.
+</ResponseField>
+
+### Example
+
+```python
+from agents.tracing import custom_span
+
+with custom_span("database_query", {"table": "users", "operation": "SELECT"}) as span:
+    rows = await db.fetch("SELECT * FROM users")
+    # span data is automatically exported when the context manager exits
+```
+
+---
+
+## `SpanData` types
+
+Each span type carries a typed data object. All implement the `SpanData` abstract class with a `type: str` property and an `export() -> dict` method.
+
+| Class | `type` | Key fields |
+|-------|--------|-----------|
+| `AgentSpanData` | `"agent"` | `name`, `handoffs`, `tools`, `output_type` |
+| `FunctionSpanData` | `"function"` | `name`, `input`, `output`, `mcp_data` |
+| `GenerationSpanData` | `"generation"` | `input`, `output`, `model`, `model_config`, `usage` |
+| `ResponseSpanData` | `"response"` | `response`, `input`, `usage` |
+| `HandoffSpanData` | `"handoff"` | `from_agent`, `to_agent` |
+| `CustomSpanData` | `"custom"` | `name`, `data` |
+| `GuardrailSpanData` | `"guardrail"` | `name`, `triggered` |
+| `TaskSpanData` | `"task"` | `name`, `usage` |
+| `TurnSpanData` | `"turn"` | `turn`, `agent_name`, `usage` |
+| `TranscriptionSpanData` | `"transcription"` | `input`, `input_format`, `output`, `model`, `model_config` |
+| `SpeechSpanData` | `"speech"` | `input`, `output`, `output_format`, `model`, `model_config`, `first_content_at` |
+| `MCPListToolsSpanData` | `"mcp_tools"` | `server`, `result` |
+
+---
+
+## `TracingProcessor` interface
+
+```python
+from agents.tracing import TracingProcessor
+```
+
+Implement this abstract class to build a custom exporter or monitor.
+
+```python
+class MyProcessor(TracingProcessor):
+    def on_trace_start(self, trace: Trace) -> None: ...
+    def on_trace_end(self, trace: Trace) -> None: ...
+    def on_span_start(self, span: Span[Any]) -> None: ...
+    def on_span_end(self, span: Span[Any]) -> None: ...
+    def shutdown(self) -> None: ...
+    def force_flush(self) -> None: ...
+```
+
+All methods are called synchronously. They must return quickly to avoid blocking agent execution.
+
+---
+
+## Global configuration functions
+
+### `set_trace_processors()`
+
+```python
+from agents import set_trace_processors
+
+set_trace_processors([MyProcessor()])
+```
+
+Replace the current list of active processors. The default OpenAI exporter is removed.
+
+### `add_trace_processor()`
+
+```python
+from agents import add_trace_processor
+
+add_trace_processor(MyProcessor())
+```
+
+Add a processor alongside the existing ones (including the default OpenAI exporter).
+
+### `set_tracing_disabled()`
+
+```python
+from agents import set_tracing_disabled
+
+set_tracing_disabled(True)   # disable globally
+set_tracing_disabled(False)  # re-enable
+```
+
+### `flush_traces()`
+
+```python
+from agents import flush_traces
+
+flush_traces()
+```
+
+Force immediate export of all buffered traces. Useful in short-lived workers or request handlers that must not wait for the next scheduled flush.
+
+### `get_current_trace()` and `get_current_span()`
+
+```python
+from agents.tracing import get_current_trace, get_current_span
+
+current_trace = get_current_trace()   # Trace | None
+current_span  = get_current_span()    # Span[Any] | None
+```
+
+---
+
+## ID utilities
+
+```python
+from agents.tracing import gen_trace_id, gen_span_id
+
+trace_id = gen_trace_id()  # e.g. "trace_abc123..."
+span_id  = gen_span_id()   # e.g. "span_xyz456..."
+```
+
+Use these helpers to produce correctly formatted IDs when creating spans or traces manually.

@@ -1,0 +1,187 @@
+---
+title: "Multi-agent orchestration patterns and handoffs"
+description: "Learn how to coordinate multiple agents using manager patterns, handoffs, parallel execution, and code-driven loops for deterministic or LLM-driven workflows."
+---
+
+Multi-agent orchestration refers to how agents are composed, sequenced, and coordinated in your application. The Agents SDK supports two primary approaches: letting the LLM decide the flow, and driving the flow with your own code. You can mix and match both styles within the same application.
+
+## Choosing an orchestration approach
+
+<CardGroup cols={2}>
+  <Card title="LLM-driven" icon="brain">
+    The agent autonomously plans, uses tools, and hands off to specialists. Best for open-ended tasks where flexibility matters.
+  </Card>
+  <Card title="Code-driven" icon="code">
+    Your code determines which agents run and in what order. Best for predictable, auditable, or cost-sensitive workflows.
+  </Card>
+</CardGroup>
+
+## Core SDK patterns
+
+Two patterns appear most often when orchestrating agents via the SDK:
+
+| Pattern | How it works | Best when |
+|---|---|---|
+| Agents as tools | A manager agent keeps control and calls specialists through `Agent.as_tool()`. | You want one agent to own the final answer or combine outputs from multiple specialists. |
+| Handoffs | A triage agent routes to a specialist that becomes the active agent for the rest of the turn. | You want the specialist to respond directly and keep prompts focused. |
+
+## Agents as tools (manager pattern)
+
+Use `Agent.as_tool()` when a specialist should help with a bounded subtask but should not take over the user-facing conversation. The manager agent retains control and can combine results from multiple specialists before producing a final answer.
+
+```python
+from agents import Agent, Runner
+
+spanish_agent = Agent(
+    name="Spanish agent",
+    instructions="You only speak Spanish.",
+)
+
+english_agent = Agent(
+    name="English agent",
+    instructions="You only speak English.",
+)
+
+manager_agent = Agent(
+    name="Manager",
+    instructions="Route to the correct language specialist and combine their answers.",
+    tools=[
+        spanish_agent.as_tool(
+            tool_name="speak_spanish",
+            tool_description="Translate the message to Spanish",
+        ),
+        english_agent.as_tool(
+            tool_name="speak_english",
+            tool_description="Respond in English",
+        ),
+    ],
+)
+
+result = await Runner.run(manager_agent, "Say hello in both languages.")
+print(result.final_output)
+```
+
+<Note>
+With `Agent.as_tool()`, the nested agent run shares the same underlying app context and approval state as the outer run. Nested agents do not receive an isolated copy of your app state by default.
+</Note>
+
+## Handoffs
+
+Handoffs transfer the active agent role to a specialist. The specialist then owns the next part of the interaction rather than the triage agent narrating the result.
+
+```python
+from agents import Agent, Runner
+
+triage_agent = Agent(
+    name="Triage agent",
+    instructions="Handoff to the appropriate agent based on the language of the request.",
+    handoffs=[spanish_agent, english_agent],
+    model="gpt-5.5",
+)
+
+result = await Runner.run(triage_agent, input="Hola, ¿cómo estás?")
+print(result.final_output)
+```
+
+You can also combine the two approaches: a triage agent might hand off to a specialist, and that specialist can still call other agents as tools for narrow subtasks.
+
+## Code-driven orchestration patterns
+
+While LLM-driven orchestration is powerful, code-driven orchestration makes tasks more deterministic and predictable. Common patterns include:
+
+<AccordionGroup>
+  <Accordion title="Sequential chaining">
+    Chain agents by transforming the output of one into the input of the next. This is useful for multi-step pipelines such as research → outline → draft → critique.
+
+    ```python
+    import asyncio
+    from agents import Agent, Runner
+
+    research_agent = Agent(name="Researcher", instructions="Find key facts on the topic.")
+    writer_agent = Agent(name="Writer", instructions="Write a blog post from the research.")
+    critic_agent = Agent(name="Critic", instructions="Critique the blog post and suggest improvements.")
+
+    async def main():
+        topic = "Quantum computing"
+        research = await Runner.run(research_agent, topic)
+        draft = await Runner.run(writer_agent, research.final_output)
+        critique = await Runner.run(critic_agent, draft.final_output)
+        print(critique.final_output)
+    ```
+  </Accordion>
+
+  <Accordion title="Evaluation loop">
+    Run an agent in a `while` loop with an evaluator that provides feedback until the output meets a quality threshold.
+
+    ```python
+    import asyncio
+    from agents import Agent, Runner
+
+    writer_agent = Agent(name="Writer", instructions="Write a haiku on the given topic.")
+    evaluator_agent = Agent(
+        name="Evaluator",
+        instructions=(
+            "Evaluate the haiku. Reply 'pass' if it is good, or 'fail: <feedback>' if it needs work."
+        ),
+    )
+
+    async def main():
+        topic = "autumn rain"
+        result = await Runner.run(writer_agent, topic)
+
+        while True:
+            eval_result = await Runner.run(evaluator_agent, result.final_output)
+            if eval_result.final_output.strip().lower().startswith("pass"):
+                break
+            result = await Runner.run(writer_agent, f"{topic}\nFeedback: {eval_result.final_output}")
+
+        print(result.final_output)
+    ```
+  </Accordion>
+
+  <Accordion title="Parallel execution">
+    Run multiple independent agents concurrently using `asyncio.gather`. This is useful when tasks do not depend on each other and you want to minimize latency.
+
+    ```python
+    import asyncio
+    from agents import Agent, Runner
+
+    topic_agent = Agent(name="Topic selector", instructions="Suggest a blog topic.")
+    outline_agent = Agent(name="Outliner", instructions="Create an outline for a blog post.")
+    research_agent = Agent(name="Researcher", instructions="Find three key facts about the topic.")
+
+    async def main():
+        topic_result = await Runner.run(topic_agent, "Pick a tech topic for today.")
+        topic = topic_result.final_output
+
+        outline, research = await asyncio.gather(
+            Runner.run(outline_agent, topic),
+            Runner.run(research_agent, topic),
+        )
+
+        print("Outline:", outline.final_output)
+        print("Research:", research.final_output)
+    ```
+  </Accordion>
+</AccordionGroup>
+
+## When to use each approach
+
+<Steps>
+  <Step title="Start with LLM-driven orchestration">
+    Reach for handoffs and `Agent.as_tool()` first when the task is open-ended or hard to fully specify in code. Invest in clear instructions and well-named tools.
+  </Step>
+  <Step title="Add code-driven control where needed">
+    If a step is always deterministic (e.g. always run a critic after writing), drive it in code rather than relying on the LLM to decide.
+  </Step>
+  <Step title="Use parallel agents for independent subtasks">
+    Whenever two subtasks do not depend on each other, run them concurrently with `asyncio.gather` to reduce total wall-clock time.
+  </Step>
+  <Step title="Iterate using evals">
+    Monitor your app, identify failure modes, and iterate on prompts and agent structure. Use the [Traces dashboard](https://platform.openai.com/traces) to visualize runs.
+  </Step>
+</Steps>
+
+<Tip>
+Have specialized agents that excel at one task rather than a single general-purpose agent. Focused instructions and smaller context windows lead to faster, cheaper, and more reliable results.
+</Tip>

@@ -1,0 +1,451 @@
+---
+title: "Tools — OpenAI Agents SDK tool types reference"
+description: "Reference for all SDK tool types: @function_tool, FunctionTool, FileSearchTool, WebSearchTool, CodeInterpreterTool, ComputerTool, HostedMCPTool, and ShellTool."
+---
+
+Tools extend what an agent can do beyond generating text. The Agents SDK supports function tools you define in Python and several hosted tool types that run server-side. All tool types are accepted in the `Agent.tools` list.
+
+```python
+from agents import Agent, function_tool, FileSearchTool, WebSearchTool
+
+@function_tool
+def get_price(product_id: str) -> float:
+    """Look up the price of a product."""
+    return 9.99
+
+agent = Agent(
+    name="Shop assistant",
+    tools=[
+        get_price,
+        WebSearchTool(),
+        FileSearchTool(vector_store_ids=["vs_abc123"]),
+    ],
+)
+```
+
+## `@function_tool` decorator
+
+Converts a Python function into a `FunctionTool`. The SDK automatically generates a JSON schema from the function's type annotations and uses the docstring for the description and parameter descriptions.
+
+```python
+def function_tool(
+    func: ToolFunction | None = None,
+    *,
+    name_override: str | None = None,
+    description_override: str | None = None,
+    docstring_style: DocstringStyle | None = None,
+    use_docstring_info: bool = True,
+    failure_error_function: ToolErrorFunction | None = None,
+    strict_mode: bool = True,
+    is_enabled: bool | Callable = True,
+    needs_approval: bool | Callable = False,
+    tool_input_guardrails: list[ToolInputGuardrail] | None = None,
+    tool_output_guardrails: list[ToolOutputGuardrail] | None = None,
+    timeout: float | None = None,
+    timeout_behavior: ToolTimeoutBehavior = "error_as_result",
+    timeout_error_function: ToolErrorFunction | None = None,
+    defer_loading: bool = False,
+) -> FunctionTool | Callable[[ToolFunction], FunctionTool]
+```
+
+<ParamField path="func" type="ToolFunction | None" default="None">
+  The function to wrap. When `@function_tool` is used without parentheses, `func` is the decorated function. When used with arguments (`@function_tool(...)`), `func` is `None` and a decorator is returned.
+</ParamField>
+
+<ParamField path="name_override" type="str | None" default="None">
+  Override the tool name exposed to the LLM. Defaults to the function's name.
+</ParamField>
+
+<ParamField path="description_override" type="str | None" default="None">
+  Override the tool description. Defaults to the function's docstring summary.
+</ParamField>
+
+<ParamField path="docstring_style" type="DocstringStyle | None" default="None">
+  Docstring format for argument description parsing. When `None`, the style is auto-detected. Accepted values: `"google"`, `"numpy"`, `"sphinx"`, `"auto"`.
+</ParamField>
+
+<ParamField path="use_docstring_info" type="bool" default="True">
+  When `True`, populates the tool description and parameter descriptions from the docstring.
+</ParamField>
+
+<ParamField path="failure_error_function" type="ToolErrorFunction | None" default="default_tool_error_function">
+  Called when the tool raises an exception. Should return a string error message to send to the LLM. Pass `None` to re-raise the exception instead of sending an error message.
+</ParamField>
+
+<ParamField path="strict_mode" type="bool" default="True">
+  Enables strict JSON schema mode. Strongly recommended — increases the likelihood of the model providing correct arguments. When `False`, parameters with defaults become optional and additional properties are allowed.
+</ParamField>
+
+<ParamField path="is_enabled" type="bool | Callable[[RunContextWrapper, AgentBase], bool | Awaitable[bool]]" default="True">
+  Whether the tool is visible to the LLM. Use a callable to dynamically enable/disable the tool based on context.
+</ParamField>
+
+<ParamField path="needs_approval" type="bool | Callable[[RunContextWrapper, dict[str, Any], str], Awaitable[bool]]" default="False">
+  Require human approval before the tool executes. `True` always interrupts; a callable receives `(context, parameters, call_id)` and returns whether this specific call needs approval.
+</ParamField>
+
+<ParamField path="tool_input_guardrails" type="list[ToolInputGuardrail] | None" default="None">
+  Guardrails that run before the tool is invoked.
+</ParamField>
+
+<ParamField path="tool_output_guardrails" type="list[ToolOutputGuardrail] | None" default="None">
+  Guardrails that run after the tool returns.
+</ParamField>
+
+<ParamField path="timeout" type="float | None" default="None">
+  Optional timeout in seconds. When exceeded, behavior is controlled by `timeout_behavior`.
+</ParamField>
+
+<ParamField path="timeout_behavior" type='"error_as_result" | "raise_exception"' default='"error_as_result"'>
+  What to do when the tool exceeds `timeout`:
+  - `"error_as_result"` — return a model-visible timeout error string.
+  - `"raise_exception"` — raise `ToolTimeoutError` and fail the run.
+</ParamField>
+
+<ParamField path="timeout_error_function" type="ToolErrorFunction | None" default="None">
+  Custom formatter for timeout error messages when `timeout_behavior="error_as_result"`.
+</ParamField>
+
+<ParamField path="defer_loading" type="bool" default="False">
+  When `True`, hides the tool definition until the Responses API tool search explicitly loads it. Requires a `ToolSearchTool` in the agent's tool list.
+</ParamField>
+
+### Usage
+
+```python
+from agents import function_tool
+from agents.run_context import RunContextWrapper
+
+# Minimal — no arguments
+@function_tool
+def add(a: int, b: int) -> int:
+    """Add two numbers."""
+    return a + b
+
+# With options
+@function_tool(name_override="weather_lookup", needs_approval=True)
+async def get_weather(city: str) -> str:
+    """Return the current weather for a city."""
+    return f"Sunny, 22°C in {city}"
+
+# With context access
+@function_tool
+def greet(ctx: RunContextWrapper, name: str) -> str:
+    """Greet a user by name."""
+    return f"Hello {name}, your session is {ctx.context.get('session_id')}"
+```
+
+---
+
+## `FunctionTool`
+
+The dataclass returned by `@function_tool`. You can construct it manually for full control, though using the decorator is preferred.
+
+```python
+@dataclass
+class FunctionTool:
+    name: str
+    description: str
+    params_json_schema: dict[str, Any]
+    on_invoke_tool: Callable[[ToolContext, str], Awaitable[Any]]
+    strict_json_schema: bool = True
+    is_enabled: bool | Callable = True
+    tool_input_guardrails: list[ToolInputGuardrail] | None = None
+    tool_output_guardrails: list[ToolOutputGuardrail] | None = None
+    needs_approval: bool | Callable = False
+    timeout_seconds: float | None = None
+    timeout_behavior: ToolTimeoutBehavior = "error_as_result"
+    timeout_error_function: ToolErrorFunction | None = None
+    defer_loading: bool = False
+```
+
+<ResponseField name="name" type="str" required>
+  The tool name exposed to the LLM.
+</ResponseField>
+
+<ResponseField name="description" type="str" required>
+  The tool description exposed to the LLM.
+</ResponseField>
+
+<ResponseField name="params_json_schema" type="dict[str, Any]" required>
+  JSON schema describing the tool's parameters.
+</ResponseField>
+
+<ResponseField name="on_invoke_tool" type="Callable[[ToolContext, str], Awaitable[Any]]" required>
+  The async invocation function. Receives `(tool_context, arguments_json_string)` and must return a string, a `ToolOutputText`, `ToolOutputImage`, `ToolOutputFileContent`, or a list of those.
+</ResponseField>
+
+<ResponseField name="qualified_name" type="str">
+  Property. The public qualified name including namespace prefix if set.
+</ResponseField>
+
+---
+
+## `FileSearchTool`
+
+Lets the LLM search through a vector store. Requires OpenAI models via the Responses API.
+
+```python
+@dataclass
+class FileSearchTool:
+    vector_store_ids: list[str]
+    max_num_results: int | None = None
+    include_search_results: bool = False
+    ranking_options: RankingOptions | None = None
+    filters: Filters | None = None
+```
+
+<ParamField path="vector_store_ids" type="list[str]" required>
+  IDs of the vector stores to search.
+</ParamField>
+
+<ParamField path="max_num_results" type="int | None" default="None">
+  Maximum number of results to return.
+</ParamField>
+
+<ParamField path="include_search_results" type="bool" default="False">
+  When `True`, the raw search results are included in the model's context.
+</ParamField>
+
+<ParamField path="ranking_options" type="RankingOptions | None" default="None">
+  Ranking configuration for search results.
+</ParamField>
+
+<ParamField path="filters" type="Filters | None" default="None">
+  Attribute-based filter for narrowing search results.
+</ParamField>
+
+---
+
+## `WebSearchTool`
+
+Lets the LLM search the web. Requires OpenAI models via the Responses API.
+
+```python
+@dataclass
+class WebSearchTool:
+    user_location: UserLocation | None = None
+    filters: WebSearchToolFilters | None = None
+    search_context_size: Literal["low", "medium", "high"] = "medium"
+    external_web_access: bool | None = None
+```
+
+<ParamField path="user_location" type="UserLocation | None" default="None">
+  Location hint to localize search results.
+</ParamField>
+
+<ParamField path="filters" type="WebSearchToolFilters | None" default="None">
+  Attribute-based filter for search results.
+</ParamField>
+
+<ParamField path="search_context_size" type='"low" | "medium" | "high"' default='"medium"'>
+  Amount of web context to include.
+</ParamField>
+
+<ParamField path="external_web_access" type="bool | None" default="None">
+  When `False`, requests cached/indexed-only results where supported. When `None`, uses the API default.
+</ParamField>
+
+---
+
+## `CodeInterpreterTool`
+
+Lets the LLM execute code in a sandboxed environment.
+
+```python
+@dataclass
+class CodeInterpreterTool:
+    tool_config: CodeInterpreter
+```
+
+<ParamField path="tool_config" type="CodeInterpreter" required>
+  Configuration from `openai.types.responses.tool_param.CodeInterpreter`, including container settings.
+</ParamField>
+
+---
+
+## `ComputerTool`
+
+Exposes a computer interface (screenshot, click, type) through the Responses API `computer` tool.
+
+```python
+@dataclass
+class ComputerTool(Generic[ComputerT]):
+    computer: ComputerT | ComputerCreate[ComputerT] | ComputerProvider[ComputerT]
+    on_safety_check: Callable[[ComputerToolSafetyCheckData], bool | Awaitable[bool]] | None = None
+```
+
+<ParamField path="computer" type="Computer | AsyncComputer | ComputerCreate | ComputerProvider" required>
+  The computer implementation. Pass a `Computer`/`AsyncComputer` instance directly, a factory callable `(*, run_context) -> Computer`, or a `ComputerProvider` with explicit `create`/`dispose` hooks for per-run lifecycle management.
+</ParamField>
+
+<ParamField path="on_safety_check" type="Callable | None" default="None">
+  Called when the API issues a safety check before a computer action. Return `True` to acknowledge and proceed.
+</ParamField>
+
+---
+
+## `HostedMCPTool`
+
+Connects the LLM to a remote MCP server hosted by OpenAI. The model lists and calls tools automatically without round-tripping through your code.
+
+```python
+@dataclass
+class HostedMCPTool:
+    tool_config: Mcp
+    on_approval_request: MCPToolApprovalFunction | None = None
+```
+
+<ParamField path="tool_config" type="Mcp" required>
+  The MCP tool configuration dict from `openai.types.responses.tool_param.Mcp`, including `server_url` and optional authentication.
+</ParamField>
+
+<ParamField path="on_approval_request" type="MCPToolApprovalFunction | None" default="None">
+  Called when the MCP server requests tool-call approval. Return `{"approve": True/False, "reason": "..."}`. If `None`, you must handle approvals manually by adding them to the input and calling `Runner.run()` again.
+</ParamField>
+
+---
+
+## `ShellTool`
+
+Next-generation shell tool for executing command sequences. `LocalShellTool` is deprecated in favor of this.
+
+```python
+@dataclass
+class ShellTool:
+    executor: ShellExecutor | None = None
+    name: str = "shell"
+    needs_approval: bool | ShellApprovalFunction = False
+    on_approval: ShellOnApprovalFunction | None = None
+    environment: ShellToolEnvironment | None = None
+```
+
+<ParamField path="executor" type="ShellExecutor | None" default="None">
+  Required for `local` environments. A callable `(ShellCommandRequest) -> str | ShellResult`.
+</ParamField>
+
+<ParamField path="name" type="str" default='"shell"'>
+  Tool name exposed to the LLM.
+</ParamField>
+
+<ParamField path="needs_approval" type="bool | ShellApprovalFunction" default="False">
+  Whether shell commands require approval. A callable receives `(run_context, action, call_id)` and returns whether this specific command needs approval. Not supported with hosted environments.
+</ParamField>
+
+<ParamField path="on_approval" type="ShellOnApprovalFunction | None" default="None">
+  Optional callback invoked immediately when approval is needed. Returns `{"approve": bool, "reason": str}`.
+</ParamField>
+
+<ParamField path="environment" type="ShellToolEnvironment | None" default="None">
+  Execution environment. When `None`, defaults to `{"type": "local"}`. Supported variants: `ShellToolLocalEnvironment`, `ShellToolContainerAutoEnvironment`, `ShellToolContainerReferenceEnvironment`.
+</ParamField>
+
+---
+
+## `LocalShellTool`
+
+*Deprecated — prefer `ShellTool`.* Executes commands on a local shell.
+
+```python
+@dataclass
+class LocalShellTool:
+    executor: LocalShellExecutor
+```
+
+<ParamField path="executor" type="Callable[[LocalShellCommandRequest], str | Awaitable[str]]" required>
+  Function that executes a shell command and returns the output.
+</ParamField>
+
+---
+
+## `ImageGenerationTool`
+
+Lets the LLM generate images.
+
+```python
+@dataclass
+class ImageGenerationTool:
+    tool_config: ImageGeneration
+```
+
+<ParamField path="tool_config" type="ImageGeneration" required>
+  Image generation settings from `openai.types.responses.tool_param.ImageGeneration`.
+</ParamField>
+
+---
+
+## `CustomTool`
+
+A Responses API custom tool that uses a single raw string input instead of structured JSON arguments.
+
+```python
+@dataclass
+class CustomTool:
+    name: str
+    description: str
+    on_invoke_tool: CustomToolExecutor
+    format: object | None = None
+    needs_approval: bool | CustomToolApprovalFunction = False
+    on_approval: CustomToolOnApprovalFunction | None = None
+    defer_loading: bool = False
+```
+
+<ParamField path="name" type="str" required>
+  Tool name.
+</ParamField>
+
+<ParamField path="description" type="str" required>
+  Tool description.
+</ParamField>
+
+<ParamField path="on_invoke_tool" type="Callable[[ToolContext, str], Any | Awaitable[Any]]" required>
+  Invocation function receiving `(tool_context, raw_string_input)`.
+</ParamField>
+
+<ParamField path="format" type="object | None" default="None">
+  Optional format hint for the input string.
+</ParamField>
+
+<ParamField path="needs_approval" type="bool | CustomToolApprovalFunction" default="False">
+  Approval requirement for this tool.
+</ParamField>
+
+<ParamField path="on_approval" type="CustomToolOnApprovalFunction | None" default="None">
+  Auto-approval callback.
+</ParamField>
+
+---
+
+## `ToolSearchTool`
+
+A hosted Responses API tool that lets the model search deferred tools by namespace. Required when any tools use `defer_loading=True` or `tool_namespace()`.
+
+```python
+@dataclass
+class ToolSearchTool:
+    description: str | None = None
+    execution: Literal["server", "client"] | None = None
+    parameters: object | None = None
+```
+
+---
+
+## Tool output types
+
+Function tools can return any of the following types in addition to plain strings:
+
+| Class | Description |
+|---|---|
+| `ToolOutputText` | Text output: `{"type": "text", "text": str}` |
+| `ToolOutputImage` | Image output with `image_url` or `file_id` |
+| `ToolOutputFileContent` | File output with `file_data`, `file_url`, or `file_id` |
+
+```python
+from agents.tool import ToolOutputText, ToolOutputImage
+
+@function_tool
+def generate_chart(data: str) -> ToolOutputImage:
+    """Generate a chart from data."""
+    url = render_chart(data)
+    return ToolOutputImage(image_url=url)
+```

@@ -1,0 +1,382 @@
+---
+title: "Tools: function tools, hosted tools, and agent tools"
+description: "Learn how to add tools to agents using @function_tool, hosted OpenAI tools like WebSearchTool and FileSearchTool, and agents exposed as callable tools."
+---
+
+Tools let agents take actions: fetching data, running code, calling external APIs, and more. The SDK supports five categories: hosted OpenAI tools, local runtime tools, function tools, agents as tools, and the experimental Codex tool.
+
+## Function tools
+
+Wrap any Python function as a tool using the `@function_tool` decorator. The SDK automatically extracts the tool name from the function name, the description from the docstring, and the parameter schema from type annotations.
+
+```python
+import json
+from typing_extensions import TypedDict, Any
+from agents import Agent, FunctionTool, RunContextWrapper, function_tool
+
+class Location(TypedDict):
+    lat: float
+    long: float
+
+@function_tool
+async def fetch_weather(location: Location) -> str:
+    """Fetch the weather for a given location.
+
+    Args:
+        location: The location to fetch the weather for.
+    """
+    return "sunny"
+
+@function_tool(name_override="fetch_data")
+def read_file(ctx: RunContextWrapper[Any], path: str, directory: str | None = None) -> str:
+    """Read the contents of a file.
+
+    Args:
+        path: The path to the file to read.
+        directory: The directory to read the file from.
+    """
+    return "<file contents>"
+
+agent = Agent(
+    name="Assistant",
+    tools=[fetch_weather, read_file],
+)
+```
+
+### How schema generation works
+
+The SDK uses three libraries to build the JSON schema automatically:
+
+- **`inspect`** — extracts the function signature and type annotations to build a Pydantic model representing the parameters.
+- **`griffe`** — parses the docstring (Google, Sphinx, and NumPy formats are supported) to extract descriptions for the tool and each argument.
+- **`pydantic`** — generates the final JSON schema.
+
+You can explicitly set the docstring style or disable docstring parsing:
+
+```python
+@function_tool(docstring_style="google")
+def my_tool(query: str) -> str:
+    """Search for results.
+
+    Args:
+        query: The search query.
+    """
+    return "results"
+```
+
+### Constraining arguments with Pydantic Field
+
+Use `Field` to add validation constraints and descriptions to tool arguments:
+
+```python
+from typing import Annotated
+from pydantic import Field
+from agents import function_tool
+
+@function_tool
+def score_response(
+    score: Annotated[int, Field(ge=0, le=100, description="Score from 0 to 100")]
+) -> str:
+    return f"Score recorded: {score}"
+```
+
+### Tool timeouts
+
+Set per-call timeouts on async function tools with `@function_tool(timeout=...)`.
+
+```python
+import asyncio
+from agents import Agent, Runner, function_tool
+
+@function_tool(timeout=2.0)
+async def slow_lookup(query: str) -> str:
+    await asyncio.sleep(10)
+    return f"Result for {query}"
+
+agent = Agent(
+    name="Timeout demo",
+    instructions="Use tools when helpful.",
+    tools=[slow_lookup],
+)
+```
+
+When a timeout is reached, the default behavior (`timeout_behavior="error_as_result"`) sends a model-visible message so the model can recover. To raise an exception instead:
+
+```python
+from agents import ToolTimeoutError
+
+@function_tool(timeout=1.5, timeout_behavior="raise_exception")
+async def slow_tool() -> str:
+    await asyncio.sleep(5)
+    return "done"
+
+try:
+    await Runner.run(agent, "Run the tool")
+except ToolTimeoutError as e:
+    print(f"{e.tool_name} timed out in {e.timeout_seconds} seconds")
+```
+
+<Note>
+  Timeout configuration is supported only for async `@function_tool` handlers.
+</Note>
+
+### Handling errors in function tools
+
+By default, if a function tool raises an exception, the SDK sends a generic error message to the model so it can recover. You can customize this:
+
+```python
+from agents import function_tool, RunContextWrapper
+from typing import Any
+
+def my_custom_error_function(context: RunContextWrapper[Any], error: Exception) -> str:
+    print(f"A tool call failed with the following error: {error}")
+    return "An internal server error occurred. Please try again later."
+
+@function_tool(failure_error_function=my_custom_error_function)
+def get_user_profile(user_id: str) -> str:
+    """Fetches a user profile from a mock API."""
+    if user_id == "user_123":
+        return "User profile for user_123 successfully retrieved."
+    else:
+        raise ValueError(f"Could not retrieve profile for user_id: {user_id}.")
+```
+
+Pass `failure_error_function=None` to re-raise exceptions instead of suppressing them.
+
+### Custom function tools
+
+When the decorator does not fit your use case, create a `FunctionTool` directly:
+
+```python
+from typing import Any
+from pydantic import BaseModel
+from agents import RunContextWrapper, FunctionTool
+
+class FunctionArgs(BaseModel):
+    username: str
+    age: int
+
+async def run_function(ctx: RunContextWrapper[Any], args: str) -> str:
+    parsed = FunctionArgs.model_validate_json(args)
+    return f"{parsed.username} is {parsed.age} years old"
+
+tool = FunctionTool(
+    name="process_user",
+    description="Processes extracted user data",
+    params_json_schema=FunctionArgs.model_json_schema(),
+    on_invoke_tool=run_function,
+)
+```
+
+---
+
+## Hosted tools
+
+OpenAI provides built-in tools that run server-side alongside the model when using `OpenAIResponsesModel`.
+
+```python
+from agents import Agent, FileSearchTool, Runner, WebSearchTool
+
+agent = Agent(
+    name="Assistant",
+    tools=[
+        WebSearchTool(),
+        FileSearchTool(
+            max_num_results=3,
+            vector_store_ids=["VECTOR_STORE_ID"],
+        ),
+    ],
+)
+
+async def main():
+    result = await Runner.run(
+        agent,
+        "Which coffee shop should I go to, taking into account my preferences and the weather today in SF?",
+    )
+    print(result.final_output)
+```
+
+<CardGroup cols={2}>
+  <Card title="WebSearchTool" icon="magnifying-glass">
+    Search the web. Supports `filters`, `user_location`, and `search_context_size`.
+  </Card>
+  <Card title="FileSearchTool" icon="file-magnifying-glass">
+    Retrieve from OpenAI Vector Stores. Supports `vector_store_ids`, `max_num_results`, `filters`, and `ranking_options`.
+  </Card>
+  <Card title="CodeInterpreterTool" icon="code">
+    Execute code in a sandboxed environment on OpenAI servers.
+  </Card>
+  <Card title="ImageGenerationTool" icon="image">
+    Generate images from a text prompt.
+  </Card>
+  <Card title="HostedMCPTool" icon="plug">
+    Expose a remote MCP server's tools directly to the model.
+  </Card>
+  <Card title="ToolSearchTool" icon="layer-group">
+    Load deferred tools, namespaces, or hosted MCP servers on demand at runtime.
+  </Card>
+</CardGroup>
+
+### Hosted tool search
+
+Tool search lets Responses models defer large tool surfaces until runtime. Instead of sending every tool's schema upfront, the model loads only what it needs for the current turn.
+
+```python
+from typing import Annotated
+from agents import Agent, Runner, ToolSearchTool, function_tool, tool_namespace
+
+@function_tool(defer_loading=True)
+def get_customer_profile(
+    customer_id: Annotated[str, "The customer ID to look up."],
+) -> str:
+    """Fetch a CRM customer profile."""
+    return f"profile for {customer_id}"
+
+@function_tool(defer_loading=True)
+def list_open_orders(
+    customer_id: Annotated[str, "The customer ID to look up."],
+) -> str:
+    """List open orders for a customer."""
+    return f"open orders for {customer_id}"
+
+crm_tools = tool_namespace(
+    name="crm",
+    description="CRM tools for customer lookups.",
+    tools=[get_customer_profile, list_open_orders],
+)
+
+agent = Agent(
+    name="Operations assistant",
+    model="gpt-5.5",
+    instructions="Load the crm namespace before using CRM tools.",
+    tools=[*crm_tools, ToolSearchTool()],
+)
+
+result = await Runner.run(agent, "Look up customer_42 and list their open orders.")
+print(result.final_output)
+```
+
+<Tip>
+  Group related tools into namespaces (e.g. `crm`, `billing`, `shipping`) rather than deferring many individual functions. Namespaces give the model a better search surface and reduce token overhead.
+</Tip>
+
+---
+
+## Agents as tools
+
+In an orchestrator pattern, a central agent calls specialist agents as tools and retains control of the conversation. The specialist runs as a nested `Runner.run()` call and returns its final output as a tool result.
+
+```python
+from agents import Agent, Runner
+import asyncio
+
+spanish_agent = Agent(
+    name="Spanish agent",
+    instructions="You translate the user's message to Spanish",
+)
+
+french_agent = Agent(
+    name="French agent",
+    instructions="You translate the user's message to French",
+)
+
+orchestrator_agent = Agent(
+    name="orchestrator_agent",
+    instructions=(
+        "You are a translation agent. You use the tools given to you to translate."
+        "If asked for multiple translations, you call the relevant tools."
+    ),
+    tools=[
+        spanish_agent.as_tool(
+            tool_name="translate_to_spanish",
+            tool_description="Translate the user's message to Spanish",
+        ),
+        french_agent.as_tool(
+            tool_name="translate_to_french",
+            tool_description="Translate the user's message to French",
+        ),
+    ],
+)
+
+async def main():
+    result = await Runner.run(orchestrator_agent, input="Say 'Hello, how are you?' in Spanish.")
+    print(result.final_output)
+```
+
+### Customizing agent tools
+
+`agent.as_tool()` accepts several options:
+
+| Option | Description |
+|---|---|
+| `tool_name` | Override the default tool name (derived from agent name) |
+| `tool_description` | Describe when to call this agent |
+| `max_turns` | Limit how many turns the nested agent can run |
+| `custom_output_extractor` | Post-process the nested `RunResult` before returning it as the tool output |
+| `on_stream` | Callback to receive streaming events from the nested run |
+| `needs_approval` | Pause for human approval before executing |
+| `parameters` | Structured input type (Pydantic model or dataclass) for the tool arguments |
+| `is_enabled` | Bool or callable to conditionally enable/disable this tool at runtime |
+
+### Structured input for agent tools
+
+```python
+from pydantic import BaseModel, Field
+
+class TranslationInput(BaseModel):
+    text: str = Field(description="Text to translate.")
+    source: str = Field(description="Source language.")
+    target: str = Field(description="Target language.")
+
+translator_tool = translator_agent.as_tool(
+    tool_name="translate_text",
+    tool_description="Translate text between languages.",
+    parameters=TranslationInput,
+    include_input_schema=True,
+)
+```
+
+### Conditional tool enabling
+
+```python
+from agents import Agent, AgentBase, Runner, RunContextWrapper
+from pydantic import BaseModel
+
+class LanguageContext(BaseModel):
+    language_preference: str = "french_spanish"
+
+def french_enabled(ctx: RunContextWrapper[LanguageContext], agent: AgentBase) -> bool:
+    return ctx.context.language_preference == "french_spanish"
+
+orchestrator = Agent(
+    name="orchestrator",
+    instructions="You are a multilingual assistant.",
+    tools=[
+        spanish_agent.as_tool(
+            tool_name="respond_spanish",
+            tool_description="Respond in Spanish",
+            is_enabled=True,
+        ),
+        french_agent.as_tool(
+            tool_name="respond_french",
+            tool_description="Respond in French",
+            is_enabled=french_enabled,
+        ),
+    ],
+)
+```
+
+### When to use agents as tools vs. handoffs
+
+<CardGroup cols={2}>
+  <Card title="Use agents as tools when..." icon="wrench">
+    - A central agent needs to retain control of the conversation
+    - Multiple specialist agents may be called within a single turn
+    - You want the orchestrator to synthesize results from sub-agents
+  </Card>
+  <Card title="Use handoffs when..." icon="arrow-right">
+    - A specialist should take full ownership of the conversation
+    - You want modular, single-responsibility agents
+    - The routing decision is one-way (triage to specialist)
+  </Card>
+</CardGroup>

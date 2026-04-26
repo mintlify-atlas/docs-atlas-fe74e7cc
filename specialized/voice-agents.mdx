@@ -1,0 +1,292 @@
+---
+title: "Voice Agents: STT, Agent, and TTS Pipeline"
+description: "Build voice-enabled agents with VoicePipeline. Transcribe audio input, run an agentic workflow, and stream TTS output using OpenAI STT and TTS models."
+---
+
+`VoicePipeline` turns any agentic workflow into a voice app in three steps: transcribe audio input with a speech-to-text model, run your agent code to produce a response, then convert that response back to audio with a text-to-speech model. You bring the agent logic; the pipeline manages the audio boundaries, STT/TTS calls, and streaming result.
+
+## Installation
+
+```bash
+pip install "openai-agents[voice]"
+```
+
+## How the pipeline works
+
+```
+🎤 Audio Input
+     │
+     ▼
+┌────────────────────────────┐
+│       VoicePipeline        │
+│  ① Transcribe (STT)        │
+│  ② Your Code / Agent       │
+│  ③ Text-to-speech (TTS)    │
+└────────────────────────────┘
+     │
+     ▼
+🎧 Audio Output (streamed)
+```
+
+The `VoiceWorkflowBase` interface is the seam between the pipeline and your code. It receives a transcription string and must yield text chunks that will be synthesized into speech.
+
+## Step-by-step example
+
+<Steps>
+  <Step title="Install voice dependencies">
+    ```bash
+    pip install "openai-agents[voice]"
+    ```
+  </Step>
+
+  <Step title="Define your agents">
+    Agents for voice pipelines are created exactly like any other agent. Handoffs and tools work normally.
+
+    ```python
+    import random
+    from agents import Agent, function_tool
+    from agents.extensions.handoff_prompt import prompt_with_handoff_instructions
+
+
+    @function_tool
+    def get_weather(city: str) -> str:
+        """Get the weather for a given city."""
+        print(f"[debug] get_weather called with city: {city}")
+        choices = ["sunny", "cloudy", "rainy", "snowy"]
+        return f"The weather in {city} is {random.choice(choices)}."
+
+
+    spanish_agent = Agent(
+        name="Spanish",
+        handoff_description="A spanish speaking agent.",
+        instructions=prompt_with_handoff_instructions(
+            "You're speaking to a human, so be polite and concise. Speak in Spanish.",
+        ),
+        model="gpt-5.5",
+    )
+
+    agent = Agent(
+        name="Assistant",
+        instructions=prompt_with_handoff_instructions(
+            "You're speaking to a human, so be polite and concise. "
+            "If the user speaks in Spanish, handoff to the spanish agent.",
+        ),
+        model="gpt-5.5",
+        handoffs=[spanish_agent],
+        tools=[get_weather],
+    )
+    ```
+  </Step>
+
+  <Step title="Create the voice pipeline">
+    Wrap your agent in `SingleAgentVoiceWorkflow` and pass it to `VoicePipeline`:
+
+    ```python
+    from agents.voice import SingleAgentVoiceWorkflow, VoicePipeline
+
+    pipeline = VoicePipeline(workflow=SingleAgentVoiceWorkflow(agent))
+    ```
+  </Step>
+
+  <Step title="Run the pipeline and stream audio output">
+    ```python
+    import numpy as np
+    import sounddevice as sd
+    from agents.voice import AudioInput
+
+    # For simplicity, we'll just create 3 seconds of silence
+    # In reality, you'd get microphone data
+    buffer = np.zeros(24000 * 3, dtype=np.int16)
+    audio_input = AudioInput(buffer=buffer)
+
+    result = await pipeline.run(audio_input)
+
+    # Create an audio player using sounddevice
+    player = sd.OutputStream(samplerate=24000, channels=1, dtype=np.int16)
+    player.start()
+
+    # Play the audio stream as it comes in
+    async for event in result.stream():
+        if event.type == "voice_stream_event_audio":
+            player.write(event.data)
+    ```
+  </Step>
+</Steps>
+
+## Complete example
+
+```python
+import asyncio
+import random
+
+import numpy as np
+import sounddevice as sd
+
+from agents import Agent, function_tool, set_tracing_disabled
+from agents.voice import AudioInput, SingleAgentVoiceWorkflow, VoicePipeline
+from agents.extensions.handoff_prompt import prompt_with_handoff_instructions
+
+
+@function_tool
+def get_weather(city: str) -> str:
+    """Get the weather for a given city."""
+    print(f"[debug] get_weather called with city: {city}")
+    choices = ["sunny", "cloudy", "rainy", "snowy"]
+    return f"The weather in {city} is {random.choice(choices)}."
+
+
+spanish_agent = Agent(
+    name="Spanish",
+    handoff_description="A spanish speaking agent.",
+    instructions=prompt_with_handoff_instructions(
+        "You're speaking to a human, so be polite and concise. Speak in Spanish.",
+    ),
+    model="gpt-5.5",
+)
+
+agent = Agent(
+    name="Assistant",
+    instructions=prompt_with_handoff_instructions(
+        "You're speaking to a human, so be polite and concise. "
+        "If the user speaks in Spanish, handoff to the spanish agent.",
+    ),
+    model="gpt-5.5",
+    handoffs=[spanish_agent],
+    tools=[get_weather],
+)
+
+
+async def main():
+    pipeline = VoicePipeline(workflow=SingleAgentVoiceWorkflow(agent))
+    buffer = np.zeros(24000 * 3, dtype=np.int16)
+    audio_input = AudioInput(buffer=buffer)
+
+    result = await pipeline.run(audio_input)
+
+    # Create an audio player using sounddevice
+    player = sd.OutputStream(samplerate=24000, channels=1, dtype=np.int16)
+    player.start()
+
+    # Play the audio stream as it comes in
+    async for event in result.stream():
+        if event.type == "voice_stream_event_audio":
+            player.write(event.data)
+
+
+if __name__ == "__main__":
+    asyncio.run(main())
+```
+
+<Tip>
+See [examples/voice/static](https://github.com/openai/openai-agents-python/tree/main/examples/voice/static) for a demo where you can speak to the agent yourself using a microphone.
+</Tip>
+
+## Audio input modes
+
+<Tabs>
+  <Tab title="AudioInput (static buffer)">
+    Use `AudioInput` when you have a complete audio recording and do not need to detect when the speaker finishes. This is the right choice for pre-recorded audio or push-to-talk apps.
+
+    ```python
+    from agents.voice import AudioInput
+    import numpy as np
+
+    buffer = np.zeros(24000 * 3, dtype=np.int16)
+    audio_input = AudioInput(buffer=buffer)
+    result = await pipeline.run(audio_input)
+    ```
+  </Tab>
+  <Tab title="StreamedAudioInput (live stream)">
+    Use `StreamedAudioInput` when you need to detect when the user stops speaking. Push audio chunks as they arrive; the pipeline runs activity detection and triggers the workflow at the right time.
+
+    ```python
+    from agents.voice import StreamedAudioInput
+
+    audio_input = StreamedAudioInput()
+    result = await pipeline.run(audio_input)
+
+    # Push audio chunks as they arrive
+    await audio_input.add_audio(chunk)
+    ```
+  </Tab>
+</Tabs>
+
+## Stream events
+
+`VoicePipeline.run()` returns a `StreamedAudioResult`. Iterate its events with `result.stream()`:
+
+| Event type | Contains |
+|---|---|
+| `voice_stream_event_audio` | A chunk of audio bytes to play |
+| `voice_stream_event_lifecycle` | Lifecycle signals: `turn_started`, `turn_ended` |
+| `voice_stream_event_error` | An error during processing |
+
+```python
+result = await pipeline.run(audio_input)
+
+async for event in result.stream():
+    if event.type == "voice_stream_event_audio":
+        # play audio
+        pass
+    elif event.type == "voice_stream_event_lifecycle":
+        # lifecycle
+        pass
+    elif event.type == "voice_stream_event_error":
+        # error
+        pass
+```
+
+## Custom workflows
+
+For multi-agent workflows, custom message history, or any logic beyond a single starting agent, subclass `VoiceWorkflowBase`:
+
+```python
+from collections.abc import AsyncIterator
+from agents.voice.workflow import VoiceWorkflowBase, VoiceWorkflowHelper
+from agents import Runner
+
+
+class MyVoiceWorkflow(VoiceWorkflowBase):
+    async def run(self, transcription: str) -> AsyncIterator[str]:
+        result = Runner.run_streamed(my_agent, transcription)
+        async for chunk in VoiceWorkflowHelper.stream_text_from(result):
+            yield chunk
+```
+
+`VoiceWorkflowHelper.stream_text_from()` extracts `response.output_text.delta` events from a `RunResultStreaming` and yields the text deltas, making it straightforward to bridge a streamed runner result into TTS output.
+
+## Pipeline configuration
+
+`VoicePipeline` accepts an optional `VoicePipelineConfig` that controls models, tracing, and audio settings:
+
+```python
+from agents.voice import VoicePipeline
+from agents.voice.pipeline_config import VoicePipelineConfig
+
+pipeline = VoicePipeline(
+    workflow=SingleAgentVoiceWorkflow(agent),
+    stt_model="gpt-4o-transcribe",   # or pass an STTModel instance
+    tts_model="gpt-4o-mini-tts",     # or pass a TTSModel instance
+    config=VoicePipelineConfig(
+        workflow_name="My Voice App",
+        tracing_disabled=False,
+    ),
+)
+```
+
+## Interruption handling
+
+<Note>
+The SDK does not provide built-in interruption handling for `StreamedAudioInput`. For each detected turn it triggers a separate workflow run. Listen to `voice_stream_event_lifecycle` events to implement your own interruption logic: mute the microphone when `turn_started` fires and unmute after you flush the audio for that turn on `turn_ended`.
+</Note>
+
+## Further reading
+
+<Columns cols={2}>
+  <Card title="Voice examples" icon="microphone" href="https://github.com/openai/openai-agents-python/tree/main/examples/voice">
+    Streamed voice examples including a live microphone demo.
+  </Card>
+  <Card title="Realtime agents" icon="bolt" href="/specialized/realtime-agents">
+    For lower-latency voice with native interruption handling, use the Realtime API instead.
+  </Card>
+</Columns>

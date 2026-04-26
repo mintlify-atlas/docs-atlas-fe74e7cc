@@ -1,0 +1,287 @@
+---
+title: "Sandbox Agents: Persistent Workspace Execution"
+description: "Run agents inside isolated, file-rich workspaces. Stage repos, local dirs, and remote storage; use shell and filesystem tools; resume sessions across runs."
+---
+
+Sandbox agents give the model a persistent, isolated workspace where it can search document sets, edit files, run shell commands, generate artifacts, and resume prior work — all without you wiring together file staging, sandbox lifecycle, or provider-specific glue. You keep the normal `Agent` and `Runner` flow, then add a `Manifest` for the workspace, capabilities for sandbox-native tools, and `SandboxRunConfig` for where the work runs.
+
+<Warning>
+Sandbox agents are in beta. Expect details of the API, defaults, and supported capabilities to change before general availability.
+</Warning>
+
+## When to use sandbox agents
+
+Reach for sandbox agents when the workspace boundary itself is part of the design. If shell access is just one occasional tool, add a hosted shell tool instead.
+
+<AccordionGroup>
+  <Accordion title="Coding and debugging">
+    Orchestrate automated fixes for issue reports in a GitHub repo and run targeted tests — all inside an isolated workspace that contains only the relevant source tree.
+  </Accordion>
+  <Accordion title="Document processing">
+    Extract information from financial documents, fill forms, or generate report drafts with the agent grounded in the actual files.
+  </Accordion>
+  <Accordion title="File-grounded review">
+    Check onboarding packets, generated reports, or artifact bundles before answering — the agent reads the real files, not a summary.
+  </Accordion>
+  <Accordion title="Isolated multi-agent patterns">
+    Give each reviewer or coding sub-agent its own workspace so their file changes do not interfere.
+  </Accordion>
+  <Accordion title="Multi-step resumable tasks">
+    Fix a bug in one run and add a regression test later, or resume from snapshot or sandbox session state.
+  </Accordion>
+</AccordionGroup>
+
+## Installation
+
+<Tabs>
+  <Tab title="Local development">
+    ```bash
+    pip install openai-agents
+    ```
+  </Tab>
+  <Tab title="Docker-backed sandboxes">
+    ```bash
+    pip install "openai-agents[docker]"
+    ```
+  </Tab>
+</Tabs>
+
+## Core concepts
+
+The sandbox runtime is built from a small set of composable pieces.
+
+<AccordionGroup>
+  <Accordion title="SandboxAgent">
+    `SandboxAgent` extends the regular `Agent` with sandbox-specific defaults: `default_manifest`, `base_instructions`, `capabilities`, and `run_as`. All normal agent surface — `instructions`, `tools`, `handoffs`, `mcp_servers`, guardrails, hooks — still works unchanged.
+  </Accordion>
+  <Accordion title="Manifest">
+    A `Manifest` declares the desired starting contents and layout for a fresh sandbox workspace. It can include local files and directories, Git repos, synthetic task files, remote storage mounts, environment variables, and user definitions. Manifest entry paths are workspace-relative and cannot escape the workspace, making the contract portable across local, Docker, and hosted clients.
+  </Accordion>
+  <Accordion title="Capabilities">
+    Capabilities attach sandbox-native behavior to an agent. The default set (`Capabilities.default()`) includes `Filesystem`, `Shell`, and `Compaction`. You can add `Skills` for skill discovery or `Memory` so later runs reuse lessons from prior runs.
+  </Accordion>
+  <Accordion title="SandboxRunConfig">
+    `SandboxRunConfig` holds per-run options: which client to use, whether to inject a live session, which manifest to start from, and which snapshot to restore. It belongs in `RunConfig(sandbox=...)`, not on the agent itself.
+  </Accordion>
+</AccordionGroup>
+
+## Step-by-step example
+
+This example stages a local repo, loads skills lazily, and runs a coding task on a Unix-local sandbox.
+
+<Steps>
+  <Step title="Import the sandbox components">
+    ```python
+    import asyncio
+    from pathlib import Path
+
+    from agents import Runner
+    from agents.run import RunConfig
+    from agents.sandbox import Manifest, SandboxAgent, SandboxRunConfig
+    from agents.sandbox.capabilities import Capabilities, LocalDirLazySkillSource, Skills
+    from agents.sandbox.entries import LocalDir
+    from agents.sandbox.sandboxes.unix_local import UnixLocalSandboxClient
+    ```
+  </Step>
+
+  <Step title="Define the workspace paths">
+    ```python
+    EXAMPLE_DIR = Path(__file__).resolve().parent
+    HOST_REPO_DIR = EXAMPLE_DIR / "repo"
+    HOST_SKILLS_DIR = EXAMPLE_DIR / "skills"
+    ```
+  </Step>
+
+  <Step title="Build the SandboxAgent">
+    ```python
+    def build_agent(model: str) -> SandboxAgent[None]:
+        return SandboxAgent(
+            name="Sandbox engineer",
+            model=model,
+            instructions=(
+                "Read `repo/task.md` before editing files. Stay grounded in the repository, preserve "
+                "existing behavior, and mention the exact verification command you ran. "
+                "If you edit files with apply_patch, paths are relative to the sandbox workspace root."
+            ),
+            default_manifest=Manifest(
+                entries={
+                    "repo": LocalDir(src=HOST_REPO_DIR),
+                }
+            ),
+            capabilities=Capabilities.default() + [
+                Skills(
+                    lazy_from=LocalDirLazySkillSource(
+                        # This is a host path read by the SDK process.
+                        # Requested skills are copied into `skills_path` in the sandbox.
+                        source=LocalDir(src=HOST_SKILLS_DIR),
+                    )
+                ),
+            ],
+        )
+    ```
+  </Step>
+
+  <Step title="Run the agent">
+    ```python
+    async def main() -> None:
+        result = await Runner.run(
+            build_agent("gpt-5.5"),
+            "Open `repo/task.md`, fix the issue, run the targeted test, and summarize the change.",
+            run_config=RunConfig(
+                sandbox=SandboxRunConfig(client=UnixLocalSandboxClient()),
+                workflow_name="Sandbox coding example",
+            ),
+        )
+        print(result.final_output)
+
+
+    if __name__ == "__main__":
+        asyncio.run(main())
+    ```
+  </Step>
+</Steps>
+
+<Tip>
+See [examples/sandbox/docs/coding_task.py](https://github.com/openai/openai-agents-python/blob/main/examples/sandbox/docs/coding_task.py) for a complete runnable version with a tiny shell-based repo that can be verified deterministically across Unix-local runs.
+</Tip>
+
+## Manifest entries
+
+Use the right entry type for each kind of workspace input.
+
+| Entry type | Use it for |
+|---|---|
+| `File`, `Dir` | Small synthetic inputs, helper files, or output directories |
+| `LocalFile`, `LocalDir` | Host files or directories to materialize into the sandbox |
+| `GitRepo` | A repository to fetch into the workspace |
+| `S3Mount`, `GCSMount`, `R2Mount`, `AzureBlobMount` | Remote storage that should appear inside the sandbox |
+
+```python
+from agents.run import RunConfig
+from agents.sandbox import Manifest, SandboxRunConfig
+from agents.sandbox.entries import GitRepo
+from agents.sandbox.sandboxes.unix_local import UnixLocalSandboxClient
+
+run_config = RunConfig(
+    sandbox=SandboxRunConfig(
+        client=UnixLocalSandboxClient(),
+        manifest=Manifest(
+            entries={
+                "repo": GitRepo(repo="openai/openai-agents-python", ref="main"),
+            }
+        ),
+    ),
+)
+```
+
+## Sandbox clients
+
+The `SandboxAgent` definition stays the same across clients — only `SandboxRunConfig` changes.
+
+<Tabs>
+  <Tab title="Unix local">
+    No extra install required. Best for fastest iteration on macOS or Linux.
+
+    ```python
+    from agents.sandbox.sandboxes.unix_local import UnixLocalSandboxClient
+
+    run_config = RunConfig(
+        sandbox=SandboxRunConfig(client=UnixLocalSandboxClient()),
+    )
+    ```
+  </Tab>
+  <Tab title="Docker">
+    Requires `pip install "openai-agents[docker]"`. Use when you need container isolation or image parity.
+
+    ```python
+    from docker import from_env as docker_from_env
+    from agents.sandbox.sandboxes.docker import DockerSandboxClient, DockerSandboxClientOptions
+
+    run_config = RunConfig(
+        sandbox=SandboxRunConfig(
+            client=DockerSandboxClient(docker_from_env()),
+            options=DockerSandboxClientOptions(image="python:3.14-slim"),
+        ),
+    )
+    ```
+  </Tab>
+</Tabs>
+
+**Hosted sandbox clients** are available for production-style isolation: `BlaxelSandboxClient`, `CloudflareSandboxClient`, `DaytonaSandboxClient`, `E2BSandboxClient`, `ModalSandboxClient`, `RunloopSandboxClient`, and `VercelSandboxClient`. Each is available as an optional package extra (for example `pip install "openai-agents[e2b]"`).
+
+## Resumable sessions
+
+Sandbox agents support three resume patterns so later runs can pick up from prior work.
+
+<AccordionGroup>
+  <Accordion title="Resume from RunState">
+    The runner automatically carries sandbox session state forward when you resume from a `RunState`. No extra code is needed — the stored sandbox session state is reconnected transparently.
+  </Accordion>
+
+  <Accordion title="Resume from explicit session state">
+    If you serialized sandbox state outside `RunState`, let the runner reconnect from that state:
+
+    ```python
+    from agents.run import RunConfig
+    from agents.sandbox import SandboxRunConfig
+
+    serialized = load_saved_payload()
+    restored_state = client.deserialize_session_state(serialized)
+
+    run_config = RunConfig(
+        sandbox=SandboxRunConfig(
+            client=client,
+            session_state=restored_state,
+        ),
+    )
+    ```
+  </Accordion>
+
+  <Accordion title="Start from a snapshot">
+    Seed a fresh sandbox session from saved workspace contents:
+
+    ```python
+    from pathlib import Path
+    from agents.run import RunConfig
+    from agents.sandbox import LocalSnapshotSpec, SandboxRunConfig
+    from agents.sandbox.sandboxes.unix_local import UnixLocalSandboxClient
+
+    run_config = RunConfig(
+        sandbox=SandboxRunConfig(
+            client=UnixLocalSandboxClient(),
+            snapshot=LocalSnapshotSpec(base_path=Path("/tmp/my-sandbox-snapshot")),
+        ),
+    )
+    ```
+  </Accordion>
+</AccordionGroup>
+
+## Developer-owned lifecycle
+
+Pass a live `session` when you need explicit lifecycle control, post-run inspection, or multiple runs against the same sandbox:
+
+```python
+from agents import Runner
+from agents.run import RunConfig
+from agents.sandbox import SandboxRunConfig
+from agents.sandbox.sandboxes.unix_local import UnixLocalSandboxClient
+
+client = UnixLocalSandboxClient()
+sandbox = await client.create(manifest=agent.default_manifest)
+
+async with sandbox:
+    run_config = RunConfig(sandbox=SandboxRunConfig(session=sandbox))
+    await Runner.run(agent, "Analyze the files.", run_config=run_config)
+    await Runner.run(agent, "Write the final report.", run_config=run_config)
+```
+
+## Further reading
+
+<Columns cols={2}>
+  <Card title="Sandbox clients" icon="server" href="/specialized/sandbox-agents#sandbox-clients">
+    Compare Unix-local, Docker, and hosted provider options with mount strategies.
+  </Card>
+  <Card title="Examples" icon="code" href="/resources/examples">
+    Browse runnable sandbox examples covering coding tasks, memory, handoffs, and agent composition.
+  </Card>
+</Columns>

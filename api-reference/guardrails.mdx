@@ -1,0 +1,410 @@
+---
+title: "Guardrails — OpenAI Agents SDK safety checks reference"
+description: "Reference for @input_guardrail, @output_guardrail, InputGuardrail, OutputGuardrail, tool guardrails, GuardrailFunctionOutput, and exception types."
+---
+
+Guardrails are safety checks that run alongside or after agent execution. They let you validate or filter inputs and outputs without modifying the agent's core logic. When a guardrail's tripwire is triggered, the run is halted and a typed exception is raised.
+
+There are two axes of guardrail type:
+
+- **Input guardrails** — run before or in parallel with the first agent's response.
+- **Output guardrails** — run on the agent's final output.
+- **Tool-level guardrails** — run before or after a specific `FunctionTool` is invoked.
+
+```python
+from agents import Agent, input_guardrail, GuardrailFunctionOutput
+
+@input_guardrail
+def block_profanity(ctx, agent, input):
+    triggered = "badword" in str(input).lower()
+    return GuardrailFunctionOutput(output_info=None, tripwire_triggered=triggered)
+
+agent = Agent(
+    name="Safe assistant",
+    instructions="Be helpful.",
+    input_guardrails=[block_profanity],
+)
+```
+
+## `@input_guardrail` decorator
+
+Converts a sync or async function into an `InputGuardrail`.
+
+```python
+def input_guardrail(
+    func=None,
+    *,
+    name: str | None = None,
+    run_in_parallel: bool = True,
+) -> InputGuardrail | Callable[[func], InputGuardrail]
+```
+
+The decorated function must have the signature:
+```python
+def my_guardrail(
+    ctx: RunContextWrapper[TContext],
+    agent: Agent[Any],
+    input: str | list[TResponseInputItem],
+) -> GuardrailFunctionOutput | Awaitable[GuardrailFunctionOutput]
+```
+
+<ParamField path="name" type="str | None" default="None">
+  Name for tracing. Defaults to the function's name.
+</ParamField>
+
+<ParamField path="run_in_parallel" type="bool" default="True">
+  When `True` (default), the guardrail runs concurrently with the first agent turn. When `False`, it runs before the agent starts, blocking execution until complete.
+</ParamField>
+
+### Usage
+
+```python
+from agents import input_guardrail, GuardrailFunctionOutput
+
+# Without parentheses
+@input_guardrail
+def check_length(ctx, agent, input):
+    too_long = len(str(input)) > 5000
+    return GuardrailFunctionOutput(output_info={"length": len(str(input))}, tripwire_triggered=too_long)
+
+# With options — runs before the agent (blocking)
+@input_guardrail(name="topic_filter", run_in_parallel=False)
+async def filter_off_topic(ctx, agent, input):
+    off_topic = await classify_topic(str(input)) != "support"
+    return GuardrailFunctionOutput(output_info=None, tripwire_triggered=off_topic)
+```
+
+---
+
+## `@output_guardrail` decorator
+
+Converts a sync or async function into an `OutputGuardrail`.
+
+```python
+def output_guardrail(
+    func=None,
+    *,
+    name: str | None = None,
+) -> OutputGuardrail | Callable[[func], OutputGuardrail]
+```
+
+The decorated function must have the signature:
+```python
+def my_guardrail(
+    ctx: RunContextWrapper[TContext],
+    agent: Agent[Any],
+    output: Any,
+) -> GuardrailFunctionOutput | Awaitable[GuardrailFunctionOutput]
+```
+
+<ParamField path="name" type="str | None" default="None">
+  Name for tracing. Defaults to the function's name.
+</ParamField>
+
+### Usage
+
+```python
+from agents import output_guardrail, GuardrailFunctionOutput
+
+@output_guardrail
+def no_pii_in_output(ctx, agent, output):
+    contains_pii = detect_pii(str(output))
+    return GuardrailFunctionOutput(output_info={"pii_found": contains_pii}, tripwire_triggered=contains_pii)
+```
+
+---
+
+## `GuardrailFunctionOutput`
+
+The return type for all guardrail functions.
+
+```python
+@dataclass
+class GuardrailFunctionOutput:
+    output_info: Any
+    tripwire_triggered: bool
+```
+
+<ResponseField name="output_info" type="Any" required>
+  Optional diagnostic data about the checks performed. Included in the result objects and available in exception payloads.
+</ResponseField>
+
+<ResponseField name="tripwire_triggered" type="bool" required>
+  When `True`, the agent's execution is halted immediately and the appropriate `*TripwireTriggered` exception is raised.
+</ResponseField>
+
+---
+
+## `InputGuardrail`
+
+The class produced by `@input_guardrail`. Can also be constructed directly.
+
+```python
+@dataclass
+class InputGuardrail(Generic[TContext]):
+    guardrail_function: Callable[
+        [RunContextWrapper[TContext], Agent[Any], str | list[TResponseInputItem]],
+        GuardrailFunctionOutput | Awaitable[GuardrailFunctionOutput],
+    ]
+    name: str | None = None
+    run_in_parallel: bool = True
+```
+
+<ResponseField name="guardrail_function" type="Callable" required>
+  The guardrail implementation. Receives `(context, agent, input)`.
+</ResponseField>
+
+<ResponseField name="name" type="str | None" default="None">
+  Display name for tracing. Falls back to `guardrail_function.__name__`.
+</ResponseField>
+
+<ResponseField name="run_in_parallel" type="bool" default="True">
+  Whether to run concurrently with the agent or blocking before it starts.
+</ResponseField>
+
+### `InputGuardrailResult`
+
+```python
+@dataclass
+class InputGuardrailResult:
+    guardrail: InputGuardrail[Any]
+    output: GuardrailFunctionOutput
+```
+
+---
+
+## `OutputGuardrail`
+
+The class produced by `@output_guardrail`.
+
+```python
+@dataclass
+class OutputGuardrail(Generic[TContext]):
+    guardrail_function: Callable[
+        [RunContextWrapper[TContext], Agent[Any], Any],
+        GuardrailFunctionOutput | Awaitable[GuardrailFunctionOutput],
+    ]
+    name: str | None = None
+```
+
+<ResponseField name="guardrail_function" type="Callable" required>
+  The guardrail implementation. Receives `(context, agent, output)`.
+</ResponseField>
+
+<ResponseField name="name" type="str | None" default="None">
+  Display name for tracing.
+</ResponseField>
+
+### `OutputGuardrailResult`
+
+```python
+@dataclass
+class OutputGuardrailResult:
+    guardrail: OutputGuardrail[Any]
+    agent_output: Any
+    agent: Agent[Any]
+    output: GuardrailFunctionOutput
+```
+
+---
+
+## Tool-level guardrails
+
+Tool-level guardrails attach directly to a `FunctionTool` and intercept individual tool invocations.
+
+### `@tool_input_guardrail` decorator
+
+```python
+def tool_input_guardrail(
+    func=None,
+    *,
+    name: str | None = None,
+) -> ToolInputGuardrail | Callable
+```
+
+The decorated function receives a `ToolInputGuardrailData` and returns a `ToolGuardrailFunctionOutput`:
+
+```python
+@tool_input_guardrail
+def validate_sql(data: ToolInputGuardrailData) -> ToolGuardrailFunctionOutput:
+    query = data.context.tool_arguments.get("query", "")
+    if "DROP" in query.upper():
+        return ToolGuardrailFunctionOutput.reject_content("DROP statements are not allowed.")
+    return ToolGuardrailFunctionOutput.allow()
+```
+
+### `@tool_output_guardrail` decorator
+
+```python
+def tool_output_guardrail(
+    func=None,
+    *,
+    name: str | None = None,
+) -> ToolOutputGuardrail | Callable
+```
+
+The decorated function receives a `ToolOutputGuardrailData` (which adds an `output` field to `ToolInputGuardrailData`).
+
+### `ToolGuardrailFunctionOutput`
+
+The return type for tool-level guardrail functions. Provides three factory methods:
+
+```python
+@dataclass
+class ToolGuardrailFunctionOutput:
+    output_info: Any
+    behavior: RejectContentBehavior | RaiseExceptionBehavior | AllowBehavior
+```
+
+| Factory method | Behavior |
+|---|---|
+| `ToolGuardrailFunctionOutput.allow(output_info=None)` | Allow the tool call to proceed normally. |
+| `ToolGuardrailFunctionOutput.reject_content(message, output_info=None)` | Reject the call/output and send `message` to the model instead. Execution continues. |
+| `ToolGuardrailFunctionOutput.raise_exception(output_info=None)` | Halt execution by raising `ToolInputGuardrailTripwireTriggered` or `ToolOutputGuardrailTripwireTriggered`. |
+
+### `ToolInputGuardrail` and `ToolOutputGuardrail`
+
+```python
+@dataclass
+class ToolInputGuardrail(Generic[TContext]):
+    guardrail_function: Callable[[ToolInputGuardrailData], ToolGuardrailFunctionOutput | Awaitable[...]]
+    name: str | None = None
+
+@dataclass
+class ToolOutputGuardrail(Generic[TContext]):
+    guardrail_function: Callable[[ToolOutputGuardrailData], ToolGuardrailFunctionOutput | Awaitable[...]]
+    name: str | None = None
+```
+
+### `ToolInputGuardrailData` and `ToolOutputGuardrailData`
+
+```python
+@dataclass
+class ToolInputGuardrailData:
+    context: ToolContext[Any]  # includes tool_name, tool_arguments, tool_call_id
+    agent: Agent[Any]
+
+@dataclass
+class ToolOutputGuardrailData(ToolInputGuardrailData):
+    output: Any  # the value returned by the tool
+```
+
+Attaching tool guardrails to a function tool:
+
+```python
+from agents import function_tool
+from agents.tool_guardrails import tool_input_guardrail, ToolGuardrailFunctionOutput
+
+@tool_input_guardrail
+def rate_limit_check(data):
+    if data.context.context.get("calls_today", 0) >= 100:
+        return ToolGuardrailFunctionOutput.reject_content("Daily limit reached.")
+    return ToolGuardrailFunctionOutput.allow()
+
+@function_tool(tool_input_guardrails=[rate_limit_check])
+def send_email(to: str, body: str) -> str:
+    """Send an email."""
+    return "Sent."
+```
+
+---
+
+## Exception types
+
+All guardrail exceptions inherit from `AgentsException`.
+
+### `InputGuardrailTripwireTriggered`
+
+Raised when an `InputGuardrail` returns `tripwire_triggered=True`.
+
+```python
+class InputGuardrailTripwireTriggered(AgentsException):
+    guardrail_result: InputGuardrailResult
+```
+
+<ResponseField name="guardrail_result" type="InputGuardrailResult">
+  Contains the guardrail and its `GuardrailFunctionOutput`.
+</ResponseField>
+
+### `OutputGuardrailTripwireTriggered`
+
+Raised when an `OutputGuardrail` returns `tripwire_triggered=True`.
+
+```python
+class OutputGuardrailTripwireTriggered(AgentsException):
+    guardrail_result: OutputGuardrailResult
+```
+
+<ResponseField name="guardrail_result" type="OutputGuardrailResult">
+  Contains the guardrail, the agent output, and the `GuardrailFunctionOutput`.
+</ResponseField>
+
+### `ToolInputGuardrailTripwireTriggered`
+
+Raised when a `ToolInputGuardrail` returns `raise_exception` behavior.
+
+```python
+class ToolInputGuardrailTripwireTriggered(AgentsException):
+    guardrail: ToolInputGuardrail[Any]
+    output: ToolGuardrailFunctionOutput
+```
+
+### `ToolOutputGuardrailTripwireTriggered`
+
+Raised when a `ToolOutputGuardrail` returns `raise_exception` behavior.
+
+```python
+class ToolOutputGuardrailTripwireTriggered(AgentsException):
+    guardrail: ToolOutputGuardrail[Any]
+    output: ToolGuardrailFunctionOutput
+```
+
+---
+
+## Usage examples
+
+### Catching guardrail exceptions
+
+```python
+import asyncio
+from agents import Agent, Runner, input_guardrail, GuardrailFunctionOutput
+from agents.exceptions import InputGuardrailTripwireTriggered
+
+@input_guardrail
+def topic_check(ctx, agent, input):
+    off_topic = "competitor" in str(input).lower()
+    return GuardrailFunctionOutput(output_info={"off_topic": off_topic}, tripwire_triggered=off_topic)
+
+agent = Agent(name="Support", instructions="Help customers.", input_guardrails=[topic_check])
+
+async def main():
+    try:
+        result = await Runner.run(agent, "Tell me about competitor X.")
+    except InputGuardrailTripwireTriggered as e:
+        print(f"Blocked: {e.guardrail_result.output.output_info}")
+
+asyncio.run(main())
+```
+
+### Run-level guardrails via `RunConfig`
+
+```python
+from agents import RunConfig, output_guardrail, GuardrailFunctionOutput
+
+@output_guardrail
+def length_check(ctx, agent, output):
+    too_short = len(str(output)) < 10
+    return GuardrailFunctionOutput(output_info=None, tripwire_triggered=too_short)
+
+config = RunConfig(output_guardrails=[length_check])
+result = await Runner.run(agent, "Hello", run_config=config)
+```
+
+### Sequential input guardrail (blocking)
+
+```python
+@input_guardrail(run_in_parallel=False)
+async def authenticate(ctx, agent, input):
+    is_authenticated = await check_auth(ctx.context.get("token"))
+    return GuardrailFunctionOutput(output_info=None, tripwire_triggered=not is_authenticated)
+```

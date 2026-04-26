@@ -1,0 +1,159 @@
+---
+title: "Changelog: Release Notes and Version History"
+description: "Breaking change log and release notes for the OpenAI Agents SDK. Uses 0.Y.Z versioning: minor bumps for breaking changes, patch bumps for new features."
+---
+
+The SDK uses a modified semantic versioning scheme of the form `0.Y.Z`. The leading `0` signals that the SDK is still evolving rapidly. Minor version (`Y`) bumps may include breaking changes to public interfaces that are not marked as beta. Patch version (`Z`) bumps are always non-breaking.
+
+<Tip>
+Pin to `0.0.x` versions if you want to avoid any breaking changes between updates.
+</Tip>
+
+<AccordionGroup>
+  <Accordion title="What triggers a minor (Y) bump?">
+    Breaking changes to any public interface not marked as beta. For example, changing a constructor signature, removing a public method, or changing default behavior in a way that requires migration work.
+  </Accordion>
+  <Accordion title="What triggers a patch (Z) bump?">
+    - Bug fixes
+    - New features
+    - Changes to private interfaces
+    - Updates to beta features (including realtime agents, sandbox agents, and other beta-marked surfaces)
+  </Accordion>
+</AccordionGroup>
+
+---
+
+<Update label="0.14.0" description="Sandbox Agents (beta)" tags={["Feature", "Beta"]}>
+
+This minor release does **not** introduce a breaking change, but it adds a major new beta feature area: Sandbox Agents, plus the runtime, backend, and documentation support needed to use them across local, containerized, and hosted environments.
+
+**Sandbox runtime**
+- Added `SandboxAgent`, `Manifest`, and `SandboxRunConfig` — agents that work inside persistent isolated workspaces with files, directories, Git repos, mounts, snapshots, and resume support.
+
+**Sandbox backends**
+- Added `UnixLocalSandboxClient` and `DockerSandboxClient` for local and containerized development.
+- Added hosted provider integrations: Blaxel, Cloudflare, Daytona, E2B, Modal, Runloop, and Vercel through optional package extras.
+
+**Sandbox memory**
+- Added memory support so future runs can reuse lessons from prior runs, with progressive disclosure, multi-turn grouping, configurable isolation boundaries, and persisted-memory examples including S3-backed workflows.
+
+**Workspace and resume model**
+- Added local and synthetic workspace entries, remote storage mounts (S3, R2, GCS, Azure Blob Storage, S3 Files), portable snapshots, and resume flows via `RunState`, `SandboxSessionState`, or saved snapshots.
+
+**Examples and runtime stack**
+- Added sandbox examples under `examples/sandbox/` covering coding tasks with skills, handoffs, memory, provider-specific setups, and end-to-end workflows (code review, dataroom QA, website cloning).
+- Extended tracing with sandbox-aware session preparation, capability binding, state serialization, unified tracing, and safer sensitive MCP output redaction.
+
+</Update>
+
+<Update label="0.13.0" description="Realtime default model update and MCP resources" tags={["Feature"]}>
+
+This minor release does **not** introduce a breaking change, but includes a notable Realtime default update plus new MCP capabilities and runtime stability fixes.
+
+**Realtime**
+- The default WebSocket Realtime model is now `gpt-realtime-1.5`. New setups use the newer model without extra configuration.
+
+**MCP**
+- `MCPServer` now exposes `list_resources()`, `list_resource_templates()`, and `read_resource()`.
+- `MCPServerStreamableHttp` now exposes `session_id` so streamable HTTP sessions can be resumed across reconnects or stateless workers.
+
+**Chat Completions**
+- Integrations can now opt into reasoning-content replay via `should_replay_reasoning_content`, improving provider-specific reasoning and tool-call continuity for adapters such as LiteLLM and DeepSeek.
+
+**Bug fixes**
+- Fixed concurrent first writes in `SQLAlchemySession`.
+- Fixed compaction requests with orphaned assistant message IDs after reasoning stripping.
+- Fixed `remove_all_tools()` leaving MCP and reasoning items behind.
+- Fixed a race in the function-tool batch executor.
+
+</Update>
+
+<Update label="0.12.0" description="Feature additions" tags={["Feature"]}>
+
+This minor release does **not** introduce a breaking change. See [the release notes on GitHub](https://github.com/openai/openai-agents-python/releases/tag/v0.12.0) for major feature additions.
+
+</Update>
+
+<Update label="0.11.0" description="Feature additions" tags={["Feature"]}>
+
+This minor release does **not** introduce a breaking change. See [the release notes on GitHub](https://github.com/openai/openai-agents-python/releases/tag/v0.11.0) for major feature additions.
+
+</Update>
+
+<Update label="0.10.0" description="WebSocket transport for Responses API" tags={["Feature"]}>
+
+This minor release does **not** introduce a breaking change, but adds a significant new feature for OpenAI Responses users: WebSocket transport support.
+
+- Added opt-in WebSocket transport for OpenAI Responses models (HTTP remains the default).
+- Added `responses_websocket_session()` helper and `ResponsesWebSocketSession` for reusing a shared WebSocket-capable provider and `RunConfig` across multi-turn runs.
+- Added a new WebSocket streaming example (`examples/basic/stream_ws.py`) covering streaming, tools, approvals, and follow-up turns.
+
+</Update>
+
+<Update label="0.9.0" description="Python 3.9 support dropped" tags={["Breaking Change"]}>
+
+**Python 3.9 is no longer supported.** Python 3.9 reached end-of-life three months before this release. Upgrade to Python 3.10 or later.
+
+**Type narrowing on `Agent.as_tool()`**
+The return type of `Agent#as_tool()` has been narrowed from `Tool` to `FunctionTool`. This is a typing-only change and will not usually cause runtime issues, but if your code relies on the broader union type you may need to update type annotations.
+
+</Update>
+
+<Update label="0.8.0" description="Sync function tools on threads; MCP error handling" tags={["Breaking Change"]}>
+
+**Sync function tools now run on worker threads**
+Function tools wrapping synchronous Python callables now execute on worker threads via `asyncio.to_thread(...)` instead of running on the event loop thread. If your tool logic depends on thread-local state or thread-affine resources, migrate to an async tool implementation or make thread affinity explicit.
+
+**MCP tool failure handling is now configurable**
+Local MCP tool failure handling now defaults to returning model-visible error output instead of failing the whole run. If you rely on fail-fast semantics, set `mcp_config={"failure_error_function": None}`. Server-level `failure_error_function` values override the agent-level setting.
+
+</Update>
+
+<Update label="0.7.0" description="Nested handoff history opt-in; reasoning effort default change" tags={["Breaking Change"]}>
+
+**Nested handoff history is now opt-in**
+Nested handoff history is disabled by default. If you depended on the v0.6.x default nested behavior, set `RunConfig(nest_handoff_history=True)` explicitly.
+
+**Reasoning effort default changed for gpt-5.1 / gpt-5.2**
+The default `reasoning.effort` for `gpt-5.1` and `gpt-5.2` changed to `"none"` (from the previous default `"low"`). If your prompts or quality/cost profile relied on `"low"`, set it explicitly in `model_settings`.
+
+</Update>
+
+<Update label="0.6.0" description="Single-message handoff transcript format" tags={["Breaking Change"]}>
+
+The default handoff history is now packaged into a single assistant message instead of exposing raw user/assistant turns, giving downstream agents a concise and predictable recap.
+
+The single-message handoff transcript now starts with `"For context, here is the conversation so far between the user and the previous agent:"` before the `<CONVERSATION HISTORY>` block.
+
+</Update>
+
+<Update label="0.5.0" description="SIP support; Runner.run_sync for Python 3.14" tags={["Feature"]}>
+
+- Added `RealtimeRunner` support for [SIP protocol connections](https://platform.openai.com/docs/guides/realtime-sip).
+- Significantly revised the internal logic of `Runner#run_sync` for Python 3.14 compatibility.
+
+</Update>
+
+<Update label="0.4.0" description="openai package v1.x no longer supported" tags={["Breaking Change"]}>
+
+`openai` package v1.x versions are no longer supported. Use `openai` v2.x together with this SDK.
+
+</Update>
+
+<Update label="0.3.0" description="Realtime API migrated to GA gpt-realtime model" tags={["Breaking Change"]}>
+
+The Realtime API support migrates to the `gpt-realtime` model and its GA API interface. The previous preview model is no longer used.
+
+</Update>
+
+<Update label="0.2.0" description="AgentBase replaces Agent in several signatures" tags={["Breaking Change"]}>
+
+A few places that previously accepted `Agent` as an argument now accept `AgentBase` instead — for example, the `list_tools()` call in MCP servers. This is a typing-only change; you will still receive `Agent` objects at runtime. Fix type errors by replacing `Agent` with `AgentBase` in the affected type annotations.
+
+</Update>
+
+<Update label="0.1.0" description="MCPServer.list_tools() new parameters" tags={["Breaking Change"]}>
+
+`MCPServer.list_tools()` has two new required parameters: `run_context` and `agent`. Add these parameters to any classes that subclass `MCPServer`.
+
+</Update>

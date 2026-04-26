@@ -1,0 +1,95 @@
+---
+title: "OpenAI Agents SDK: lightweight multi-agent framework"
+description: "Build production-ready agentic AI applications with a minimal set of primitives — agents, handoffs, guardrails, and built-in tracing."
+---
+
+The OpenAI Agents SDK is a lightweight Python library for building agentic AI applications. It provides a small set of composable primitives that are expressive enough for real-world multi-agent systems, without requiring you to learn a complex framework.
+
+<CardGroup cols={2}>
+  <Card title="Agent loop" icon="arrows-rotate">
+    A built-in loop handles tool invocation, sends results back to the model, and continues until the task is complete.
+  </Card>
+  <Card title="Function tools" icon="wrench">
+    Turn any Python function into a tool with automatic schema generation and Pydantic-powered validation.
+  </Card>
+  <Card title="Handoffs" icon="arrow-right-arrow-left">
+    Delegate work between agents. A specialist agent takes over the conversation for a specific part of the task.
+  </Card>
+  <Card title="Guardrails" icon="shield-halved">
+    Run input and output validation in parallel with agent execution, and fail fast when checks do not pass.
+  </Card>
+  <Card title="Sessions" icon="database">
+    A persistent memory layer for maintaining working context within and across agent loop runs.
+  </Card>
+  <Card title="Tracing" icon="chart-line">
+    Built-in tracing for visualizing, debugging, and monitoring workflows, with support for OpenAI's evaluation and fine-tuning tools.
+  </Card>
+  <Card title="MCP server tools" icon="plug">
+    Built-in MCP server tool integration that works the same way as function tools.
+  </Card>
+  <Card title="Realtime agents" icon="microphone">
+    Build voice agents with `gpt-realtime-1.5`, automatic interruption detection, and context management.
+  </Card>
+</CardGroup>
+
+## Core concepts
+
+The SDK is built around three primitives.
+
+**Agents** are LLMs configured with instructions, a name, and optional tools. You create an agent by instantiating the `Agent` class and passing it to `Runner.run()`.
+
+**Handoffs** let one agent delegate to another. When a triage agent routes a question to a specialist, the specialist takes over and produces the final answer. You can also call agents as tools, keeping the orchestrator in control — see [agent orchestration](/advanced/multi-agent).
+
+**Guardrails** run validation logic in parallel with agent execution. If a guardrail trips, the run fails fast before wasting further model calls.
+
+## Hello world
+
+The following example creates a single agent and runs it synchronously.
+
+```python
+from agents import Agent, Runner
+
+agent = Agent(name="Assistant", instructions="You are a helpful assistant")
+
+result = Runner.run_sync(agent, "Write a haiku about recursion in programming.")
+print(result.final_output)
+
+# Code within the code,
+# Functions calling themselves,
+# Infinite loop's dance.
+```
+
+<Note>
+  Set the `OPENAI_API_KEY` environment variable before running your agent: `export OPENAI_API_KEY=sk-...`
+</Note>
+
+## Why use the Agents SDK
+
+The SDK uses the OpenAI Responses API by default and adds a higher-level runtime around model calls.
+
+Use the Responses API directly when you want to own the loop, tool dispatch, and state handling yourself, or when your workflow is short-lived and mainly about returning the model's response.
+
+Use the Agents SDK when:
+
+- you want the runtime to manage turns, tool execution, guardrails, handoffs, or sessions
+- your agent should produce artifacts or operate across multiple coordinated steps
+- you need resumable execution through [Sandbox agents](/specialized/sandbox-agents)
+
+The two approaches are not mutually exclusive. Many applications use the SDK for managed workflows and call the Responses API directly for lower-level paths.
+
+## Next steps
+
+<CardGroup cols={2}>
+  <Card title="Quickstart" icon="rocket" href="/quickstart">
+    Install the SDK, create your first agent, add tools, and wire up multi-agent handoffs.
+  </Card>
+  <Card title="Core concepts" icon="book-open" href="/concepts/agents">
+    Learn how agents, runners, tools, guardrails, and sessions work in depth.
+  </Card>
+  <Card title="Configuration" icon="gear" href="/configuration">
+    Set API keys, choose the default model API, and configure tracing for your application.
+  </Card>
+  <Card title="Examples" icon="code" href="/resources/examples">
+    Browse working examples from the repository for common patterns and use cases.
+  </Card>
+</CardGroup>

@@ -1,0 +1,248 @@
+---
+title: "Runner — OpenAI Agents SDK execution reference"
+description: "Reference for Runner.run(), run_sync(), and run_streamed(): parameters, return types, and examples for async, sync, and streaming agent execution."
+---
+
+`Runner` is the entry point for executing agents. All three class methods — `run`, `run_sync`, and `run_streamed` — take a starting agent and an input, drive the agent loop, and return results. The loop advances through LLM calls, tool executions, and handoffs until a final output is produced or `max_turns` is exceeded.
+
+```python
+from agents import Agent, Runner
+
+agent = Agent(name="Assistant", instructions="You are helpful.")
+result = await Runner.run(agent, "What is 2 + 2?")
+print(result.final_output)  # "4"
+```
+
+## `Runner.run()`
+
+```python
+@classmethod
+async def run(
+    cls,
+    starting_agent: Agent[TContext],
+    input: str | list[TResponseInputItem] | RunState[TContext],
+    *,
+    context: TContext | None = None,
+    max_turns: int = 10,
+    hooks: RunHooks[TContext] | None = None,
+    run_config: RunConfig | None = None,
+    error_handlers: RunErrorHandlers[TContext] | None = None,
+    previous_response_id: str | None = None,
+    auto_previous_response_id: bool = False,
+    conversation_id: str | None = None,
+    session: Session | None = None,
+) -> RunResult
+```
+
+Runs the agent asynchronously until a final output is generated. Use this in any `async` context.
+
+The loop:
+1. Invokes the starting agent with the input.
+2. If the agent produces a final output matching `agent.output_type`, the loop ends.
+3. On a handoff, the loop restarts with the new agent.
+4. Otherwise, tool calls are executed and the loop repeats.
+
+<ParamField path="starting_agent" type="Agent[TContext]" required>
+  The first agent to run. Input guardrails are only evaluated for this agent.
+</ParamField>
+
+<ParamField path="input" type="str | list[TResponseInputItem] | RunState[TContext]" required>
+  The initial input. Pass a string for a simple user message, a list of input items for multi-part input, or a `RunState` to resume a previously interrupted run.
+</ParamField>
+
+<ParamField path="context" type="TContext | None" default="None">
+  Your custom context object. It is passed to tools, guardrails, and hooks throughout the run.
+</ParamField>
+
+<ParamField path="max_turns" type="int" default="10">
+  Maximum number of LLM invocations (turns) before raising `MaxTurnsExceeded` (or invoking its error handler). Each turn includes any tool calls made during that invocation.
+</ParamField>
+
+<ParamField path="hooks" type="RunHooks[TContext] | None" default="None">
+  Lifecycle callbacks for the run. Implement `RunHooks` to observe agent starts, tool calls, handoffs, and completions.
+</ParamField>
+
+<ParamField path="run_config" type="RunConfig | None" default="None">
+  Global run-level configuration: model override, guardrails, tracing settings, and more. Defaults to `RunConfig()` when not provided.
+</ParamField>
+
+<ParamField path="error_handlers" type="RunErrorHandlers[TContext] | None" default="None">
+  Keyed handlers for specific error kinds. Currently supports `max_turns` to handle `MaxTurnsExceeded` with a synthetic final output instead of raising.
+</ParamField>
+
+<ParamField path="previous_response_id" type="str | None" default="None">
+  The `response_id` from the previous OpenAI Responses API call. When provided, the runner sends only new input rather than the full conversation history.
+</ParamField>
+
+<ParamField path="auto_previous_response_id" type="bool" default="False">
+  When `True`, the runner automatically tracks and chains response IDs across turns without you having to pass `previous_response_id` manually.
+</ParamField>
+
+<ParamField path="conversation_id" type="str | None" default="None">
+  OpenAI-managed conversation ID. When set, the server stores and retrieves conversation history automatically. Only reliable when exclusively using OpenAI models.
+</ParamField>
+
+<ParamField path="session" type="Session | None" default="None">
+  A session object for SDK-managed conversation history persistence. Mutually exclusive with server-managed conversation settings.
+</ParamField>
+
+### Return type
+
+<ResponseField name="RunResult" type="RunResult">
+  Contains the inputs, all generated items, raw model responses, guardrail results, and `final_output`. See `RunResult` for full details.
+</ResponseField>
+
+---
+
+## `Runner.run_sync()`
+
+```python
+@classmethod
+def run_sync(
+    cls,
+    starting_agent: Agent[TContext],
+    input: str | list[TResponseInputItem] | RunState[TContext],
+    *,
+    context: TContext | None = None,
+    max_turns: int = 10,
+    hooks: RunHooks[TContext] | None = None,
+    run_config: RunConfig | None = None,
+    error_handlers: RunErrorHandlers[TContext] | None = None,
+    previous_response_id: str | None = None,
+    auto_previous_response_id: bool = False,
+    conversation_id: str | None = None,
+    session: Session | None = None,
+) -> RunResult
+```
+
+Synchronous wrapper around `run()`. Internally calls `asyncio.run()`, so it cannot be called from within an already-running event loop (e.g. inside a Jupyter notebook, FastAPI handler, or other `async` context). Use `Runner.run()` directly for those cases.
+
+All parameters are identical to `Runner.run()`.
+
+### Return type
+
+<ResponseField name="RunResult" type="RunResult">
+  Same as `Runner.run()`.
+</ResponseField>
+
+---
+
+## `Runner.run_streamed()`
+
+```python
+@classmethod
+def run_streamed(
+    cls,
+    starting_agent: Agent[TContext],
+    input: str | list[TResponseInputItem] | RunState[TContext],
+    context: TContext | None = None,
+    max_turns: int = 10,
+    hooks: RunHooks[TContext] | None = None,
+    run_config: RunConfig | None = None,
+    previous_response_id: str | None = None,
+    auto_previous_response_id: bool = False,
+    conversation_id: str | None = None,
+    session: Session | None = None,
+    *,
+    error_handlers: RunErrorHandlers[TContext] | None = None,
+) -> RunResultStreaming
+```
+
+Starts the agent run in streaming mode. Returns a `RunResultStreaming` object immediately; the actual execution runs as you consume events from `stream_events()`.
+
+Parameters are the same as `Runner.run()`. Note that `context` through `session` are positional-or-keyword, while `error_handlers` is keyword-only.
+
+### Return type
+
+<ResponseField name="RunResultStreaming" type="RunResultStreaming">
+  Call `.stream_events()` to iterate over semantic `StreamEvent` objects as the run progresses. Await the result or iterate fully to ensure the run completes.
+</ResponseField>
+
+---
+
+## Usage examples
+
+### Async run
+
+```python
+import asyncio
+from agents import Agent, Runner
+
+agent = Agent(name="Assistant", instructions="Be concise.")
+
+async def main():
+    result = await Runner.run(agent, "Summarize the water cycle in one sentence.")
+    print(result.final_output)
+
+asyncio.run(main())
+```
+
+### Sync run (scripts only)
+
+```python
+from agents import Agent, Runner
+
+agent = Agent(name="Calculator", instructions="Solve math problems.")
+result = Runner.run_sync(agent, "What is 15% of 240?")
+print(result.final_output)
+```
+
+### Streaming run
+
+```python
+import asyncio
+from agents import Agent, Runner
+
+agent = Agent(name="Storyteller", instructions="Tell short stories.")
+
+async def main():
+    stream = Runner.run_streamed(agent, "Tell me a story about a robot.")
+    async for event in stream.stream_events():
+        print(event)
+
+asyncio.run(main())
+```
+
+### Resuming an interrupted run
+
+```python
+import asyncio
+from agents import Agent, Runner
+
+async def main():
+    agent = Agent(name="Approver", instructions="Request approval before acting.")
+    result = await Runner.run(agent, "Delete all temp files.")
+
+    if result.interruptions:
+        # Inspect and approve/reject, then resume
+        state = result.to_state()
+        state.approve(result.interruptions[0])
+        resumed = await Runner.run(agent, state)
+        print(resumed.final_output)
+
+asyncio.run(main())
+```
+
+### Custom context
+
+```python
+import asyncio
+from dataclasses import dataclass
+from agents import Agent, Runner, RunConfig
+
+@dataclass
+class MyContext:
+    user_id: str
+
+agent = Agent(
+    name="Personalizer",
+    instructions=lambda ctx, _: f"Help user {ctx.context.user_id}.",
+)
+
+async def main():
+    ctx = MyContext(user_id="u_123")
+    result = await Runner.run(agent, "Hello!", context=ctx)
+    print(result.final_output)
+
+asyncio.run(main())
+```

@@ -1,0 +1,144 @@
+---
+title: "Agent Visualization with Graphviz"
+description: "Generate directed graphs of your agent topology using draw_graph(). Visualize agents, tools, handoffs, and MCP servers. Requires openai-agents[viz]."
+---
+
+Agent visualization generates a structured graphical representation of agents and their relationships using Graphviz. It is useful for understanding how agents, tools, and handoffs interact within an application — particularly when debugging multi-agent topologies or reviewing a system before deployment.
+
+## Installation
+
+Install the optional `viz` dependency group:
+
+```bash
+pip install "openai-agents[viz]"
+```
+
+## How the graph is rendered
+
+`draw_graph` produces a directed graph where each node and edge type has a distinct visual style:
+
+| Node type | Visual style |
+|---|---|
+| `__start__` | Entry point indicating where execution begins |
+| Agent | Yellow rectangle |
+| Tool | Green ellipse |
+| MCP server | Grey rectangle |
+| `__end__` | Terminal node indicating where execution ends |
+
+Edges are also typed:
+
+| Edge type | Line style |
+|---|---|
+| Agent-to-agent handoff | Solid arrow |
+| Tool invocation | Dotted arrow |
+| MCP server invocation | Dashed arrow |
+
+## Generating a graph
+
+```python
+import os
+
+from agents import Agent, function_tool
+from agents.mcp.server import MCPServerStdio
+from agents.extensions.visualization import draw_graph
+
+
+@function_tool
+def get_weather(city: str) -> str:
+    return f"The weather in {city} is sunny."
+
+
+spanish_agent = Agent(
+    name="Spanish agent",
+    instructions="You only speak Spanish.",
+)
+
+english_agent = Agent(
+    name="English agent",
+    instructions="You only speak English",
+)
+
+current_dir = os.path.dirname(os.path.abspath(__file__))
+samples_dir = os.path.join(current_dir, "sample_files")
+mcp_server = MCPServerStdio(
+    name="Filesystem Server, via npx",
+    params={
+        "command": "npx",
+        "args": ["-y", "@modelcontextprotocol/server-filesystem", samples_dir],
+    },
+)
+
+triage_agent = Agent(
+    name="Triage agent",
+    instructions="Handoff to the appropriate agent based on the language of the request.",
+    handoffs=[spanish_agent, english_agent],
+    tools=[get_weather],
+    mcp_servers=[mcp_server],
+)
+
+draw_graph(triage_agent)
+```
+
+This generates a graph that visually represents the triage agent and its connections to sub-agents, tools, and the MCP server.
+
+<Note>
+MCP servers are rendered in recent versions of the `agents` package (verified in v0.2.8 and later). If you do not see MCP boxes in your visualization, upgrade to the latest release.
+</Note>
+
+## Display and save options
+
+<Tabs>
+  <Tab title="Show inline (default)">
+    By default, `draw_graph` displays the graph inline (for example, in a Jupyter notebook):
+
+    ```python
+    draw_graph(triage_agent)
+    ```
+  </Tab>
+  <Tab title="Show in a window">
+    To open the graph in a separate window:
+
+    ```python
+    draw_graph(triage_agent).view()
+    ```
+  </Tab>
+  <Tab title="Save to a file">
+    To save the graph as a PNG file:
+
+    ```python
+    draw_graph(triage_agent, filename="agent_graph")
+    ```
+
+    This generates `agent_graph.png` in the current working directory.
+  </Tab>
+</Tabs>
+
+## What the graph shows
+
+A graph of the triage agent above would contain:
+
+- A `__start__` entry node with an edge to the triage agent
+- The triage agent as a yellow rectangle
+- `get_weather` as a green ellipse connected by a dotted arrow
+- `spanish_agent` and `english_agent` as yellow rectangles connected by solid arrows (handoffs)
+- The MCP server as a grey rectangle connected by a dashed arrow
+- A `__end__` node receiving edges from the leaf agents
+
+This makes it straightforward to audit which agents can hand off to which others, and which tools or servers are reachable from each agent.
+
+## Common use cases
+
+<CardGroup cols={2}>
+  <Card title="Topology review" icon="diagram-project">
+    Inspect a multi-agent system before deploying to catch missing handoffs, unreachable tools, or unexpected connections.
+  </Card>
+  <Card title="Documentation" icon="file-image">
+    Save a graph as a PNG and include it in technical documentation or architecture reviews.
+  </Card>
+  <Card title="Debugging" icon="bug">
+    Quickly identify which agent owns a tool or whether a handoff chain is set up correctly.
+  </Card>
+  <Card title="Onboarding" icon="users">
+    Give new team members a visual map of a complex agent system to accelerate understanding.
+  </Card>
+</CardGroup>

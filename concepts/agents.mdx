@@ -1,0 +1,436 @@
+---
+title: "Agents: configure, clone, and observe lifecycle events"
+description: "Define an Agent with instructions, tools, output types, and hooks. Covers constructor parameters, dynamic instructions, cloning, and tool use behavior."
+---
+
+An `Agent` is the core building block of the OpenAI Agents SDK: a large language model configured with instructions, tools, guardrails, handoffs, and optional structured output. You create one with `Agent(...)`, pass it to `Runner.run()`, and the SDK manages the turn loop, tool execution, and handoff routing for you.
+
+<Note>
+  The SDK uses the OpenAI Responses API by default. If you want to manage the model loop yourself, use the Responses API directly. Use `Agent` + `Runner` when you want the SDK to handle turns, tools, guardrails, handoffs, and sessions.
+</Note>
+
+## Basic configuration
+
+The most common way to create an agent is to supply a name, instructions, a model, and a list of tools.
+
+```python
+from agents import Agent, ModelSettings, function_tool
+
+@function_tool
+def get_weather(city: str) -> str:
+    """Returns weather info for the specified city."""
+    return f"The weather in {city} is sunny"
+
+agent = Agent(
+    name="Haiku agent",
+    instructions="Always respond in haiku form",
+    model="gpt-5-nano",
+    tools=[get_weather],
+)
+```
+
+### Constructor parameters
+
+Every field on `Agent` is optional except `name`. The table below describes the full constructor surface.
+
+<AccordionGroup>
+  <Accordion title="Core identity and instructions">
+    <ParamField path="name" type="str" required>
+      Human-readable name for the agent. Used in tracing, handoff tool names, and log output.
+    </ParamField>
+
+    <ParamField path="instructions" type="str | Callable | None">
+      System prompt text, or a sync/async function `(context, agent) -> str` that generates instructions at runtime. See [Dynamic instructions](#dynamic-instructions).
+    </ParamField>
+
+    <ParamField path="prompt" type="Prompt | DynamicPromptFunction | None">
+      A prompt object or function referencing a prompt template created in the OpenAI platform. Only usable with OpenAI models via the Responses API. See [Prompt templates](#prompt-templates).
+    </ParamField>
+
+    <ParamField path="handoff_description" type="str | None">
+      Short description shown to other agents when this agent is offered as a handoff target.
+    </ParamField>
+  </Accordion>
+
+  <Accordion title="Model and settings">
+    <ParamField path="model" type="str | Model | None">
+      The LLM to use. Accepts a model name string (e.g. `"gpt-4.1"`) or a `Model` instance. Defaults to the SDK-configured default model.
+    </ParamField>
+
+    <ParamField path="model_settings" type="ModelSettings">
+      Tuning parameters such as `temperature`, `top_p`, and `tool_choice`. Defaults to the SDK default settings.
+    </ParamField>
+  </Accordion>
+
+  <Accordion title="Tools and MCP">
+    <ParamField path="tools" type="list[Tool]">
+      Tools the agent can call. Pass decorated `@function_tool` functions, hosted tool instances, or `FunctionTool` objects directly.
+    </ParamField>
+
+    <ParamField path="mcp_servers" type="list[MCPServer]">
+      MCP servers whose tools are included automatically on every run. You are responsible for calling `server.connect()` before the agent runs and `server.cleanup()` when done.
+    </ParamField>
+
+    <ParamField path="mcp_config" type="MCPConfig">
+      Fine-tune MCP behavior: `convert_schemas_to_strict` and `failure_error_function`.
+    </ParamField>
+  </Accordion>
+
+  <Accordion title="Handoffs and guardrails">
+    <ParamField path="handoffs" type="list[Agent | Handoff]">
+      Agents or `Handoff` objects this agent can delegate to. See [Handoffs](/concepts/handoffs).
+    </ParamField>
+
+    <ParamField path="input_guardrails" type="list[InputGuardrail]">
+      Checks that run on the first user input for this agent chain. See [Guardrails](/concepts/guardrails).
+    </ParamField>
+
+    <ParamField path="output_guardrails" type="list[OutputGuardrail]">
+      Checks that run on the final output of this agent. See [Guardrails](/concepts/guardrails).
+    </ParamField>
+  </Accordion>
+
+  <Accordion title="Output type and tool behavior">
+    <ParamField path="output_type" type="type | AgentOutputSchemaBase | None">
+      Structured output type. Pass a Pydantic model, dataclass, TypedDict, or any Pydantic `TypeAdapter`-compatible type. Defaults to `str`.
+    </ParamField>
+
+    <ParamField path="tool_use_behavior" type='"run_llm_again" | "stop_on_first_tool" | StopAtTools | Callable'>
+      Controls how tool results feed back into the model. See [Tool use behavior](#tool-use-behavior).
+    </ParamField>
+
+    <ParamField path="reset_tool_choice" type="bool">
+      Reset `tool_choice` to `"auto"` after each tool call to prevent infinite tool-use loops. Defaults to `True`.
+    </ParamField>
+  </Accordion>
+
+  <Accordion title="Lifecycle hooks">
+    <ParamField path="hooks" type="AgentHooks | None">
+      Agent-scoped lifecycle callbacks (`on_agent_start`, `on_agent_end`, `on_llm_start`, `on_llm_end`, `on_tool_start`, `on_tool_end`, `on_handoff`). See [Lifecycle events](#lifecycle-events-hooks).
+    </ParamField>
+  </Accordion>
+</AccordionGroup>
+
+---
+
+## Dynamic instructions
+
+Instead of a static string, `instructions` can be a sync or async function. The function receives the current `RunContextWrapper` and the agent instance, and must return a string.
+
+```python
+from agents import Agent, RunContextWrapper
+from dataclasses import dataclass
+
+@dataclass
+class UserContext:
+    name: str
+    uid: str
+    is_pro_user: bool
+
+def dynamic_instructions(
+    context: RunContextWrapper[UserContext], agent: Agent[UserContext]
+) -> str:
+    return f"The user's name is {context.context.name}. Help them with their questions."
+
+agent = Agent[UserContext](
+    name="Triage agent",
+    instructions=dynamic_instructions,
+)
+```
+
+<Tip>
+  Use dynamic instructions when you need to embed runtime state—such as the current user's name, role, or fetched preferences—directly into the system prompt on every turn.
+</Tip>
+
+---
+
+## Prompt templates
+
+You can reference a prompt template stored in the OpenAI platform by setting `prompt`. This works with OpenAI models using the Responses API.
+
+```python
+from agents import Agent
+
+agent = Agent(
+    name="Prompted assistant",
+    prompt={
+        "id": "pmpt_123",
+        "version": "1",
+        "variables": {"poem_style": "haiku"},
+    },
+)
+```
+
+To generate the prompt dynamically at run time, pass a function instead:
+
+```python
+from dataclasses import dataclass
+from agents import Agent, GenerateDynamicPromptData, Runner
+
+@dataclass
+class PromptContext:
+    prompt_id: str
+    poem_style: str
+
+async def build_prompt(data: GenerateDynamicPromptData):
+    ctx: PromptContext = data.context.context
+    return {
+        "id": ctx.prompt_id,
+        "version": "1",
+        "variables": {"poem_style": ctx.poem_style},
+    }
+
+agent = Agent(name="Prompted assistant", prompt=build_prompt)
+result = await Runner.run(
+    agent,
+    "Say hello",
+    context=PromptContext(prompt_id="pmpt_123", poem_style="limerick"),
+)
+```
+
+---
+
+## Output types
+
+By default, agents return plain text (`str`). Set `output_type` to any Pydantic `TypeAdapter`-compatible type—Pydantic models, dataclasses, TypedDicts, and lists are all supported.
+
+```python
+from pydantic import BaseModel
+from agents import Agent
+
+class CalendarEvent(BaseModel):
+    name: str
+    date: str
+    participants: list[str]
+
+agent = Agent(
+    name="Calendar extractor",
+    instructions="Extract calendar events from text",
+    output_type=CalendarEvent,
+)
+```
+
+<Note>
+  When you pass `output_type`, the SDK uses [structured outputs](https://platform.openai.com/docs/guides/structured-outputs) instead of regular plain text responses. The model is constrained to emit valid JSON matching your schema.
+</Note>
+
+---
+
+## Lifecycle events (hooks)
+
+Hooks let you observe and react to agent lifecycle events without modifying the agent's logic. There are two scopes:
+
+<CardGroup cols={2}>
+  <Card title="RunHooks" icon="eye">
+    Observe the entire `Runner.run()` call, including handoffs to other agents. Attach via `Runner.run(..., hooks=MyHooks())`.
+  </Card>
+  <Card title="AgentHooks" icon="bolt">
+    Scoped to a specific agent instance. Attach via `agent.hooks = MyAgentHooks()`. Fires only when that agent is active.
+  </Card>
+</CardGroup>
+
+```python
+from agents import Agent, RunHooks, Runner
+
+class LoggingHooks(RunHooks):
+    async def on_agent_start(self, context, agent):
+        print(f"Starting {agent.name}")
+
+    async def on_llm_end(self, context, agent, response):
+        print(f"{agent.name} produced {len(response.output)} output items")
+
+    async def on_agent_end(self, context, agent, output):
+        print(f"{agent.name} finished with usage: {context.usage}")
+
+agent = Agent(name="Assistant", instructions="Be concise.")
+result = await Runner.run(agent, "Explain quines", hooks=LoggingHooks())
+print(result.final_output)
+```
+
+Available hook methods:
+
+| Method | When it fires |
+|---|---|
+| `on_agent_start` | A specific agent begins producing output |
+| `on_agent_end` | A specific agent finishes with a final output |
+| `on_llm_start` | Immediately before a model call |
+| `on_llm_end` | Immediately after a model call |
+| `on_tool_start` | Before each local tool invocation |
+| `on_tool_end` | After each local tool invocation |
+| `on_handoff` | When control moves from one agent to another |
+
+---
+
+## Tool use behavior
+
+`tool_use_behavior` controls what happens after a tool is called.
+
+<Tabs>
+  <Tab title="run_llm_again (default)">
+    Tools run, and the LLM receives the results and generates a final response.
+
+    ```python
+    agent = Agent(
+        name="Assistant",
+        instructions="Answer questions.",
+        tools=[get_weather],
+        tool_use_behavior="run_llm_again",  # default
+    )
+    ```
+  </Tab>
+  <Tab title="stop_on_first_tool">
+    The output of the first tool call is used as the final response directly—no further LLM processing.
+
+    ```python
+    agent = Agent(
+        name="Weather Agent",
+        instructions="Retrieve weather details.",
+        tools=[get_weather],
+        tool_use_behavior="stop_on_first_tool",
+    )
+    ```
+  </Tab>
+  <Tab title="StopAtTools">
+    Stops only when one of the named tools is called; other tools continue feeding results back to the LLM.
+
+    ```python
+    from agents.agent import StopAtTools
+
+    agent = Agent(
+        name="Stop At Stock Agent",
+        instructions="Get weather or sum numbers.",
+        tools=[get_weather, sum_numbers],
+        tool_use_behavior=StopAtTools(stop_at_tool_names=["get_weather"]),
+    )
+    ```
+  </Tab>
+  <Tab title="Custom function">
+    A function receives the context and all tool results and decides whether to stop or let the LLM continue.
+
+    ```python
+    from agents import FunctionToolResult, RunContextWrapper
+    from agents.agent import ToolsToFinalOutputResult
+    from typing import List, Any
+
+    def custom_tool_handler(
+        context: RunContextWrapper[Any],
+        tool_results: List[FunctionToolResult],
+    ) -> ToolsToFinalOutputResult:
+        for result in tool_results:
+            if result.output and "sunny" in result.output:
+                return ToolsToFinalOutputResult(
+                    is_final_output=True,
+                    final_output=f"Final weather: {result.output}",
+                )
+        return ToolsToFinalOutputResult(is_final_output=False, final_output=None)
+
+    agent = Agent(
+        name="Weather Agent",
+        instructions="Retrieve weather details.",
+        tools=[get_weather],
+        tool_use_behavior=custom_tool_handler,
+    )
+    ```
+  </Tab>
+</Tabs>
+
+<Note>
+  To prevent infinite tool-use loops, the SDK automatically resets `tool_choice` to `"auto"` after each tool call. Control this with `agent.reset_tool_choice`.
+</Note>
+
+---
+
+## Forcing tool use
+
+Supply `ModelSettings(tool_choice=...)` to constrain how the model picks tools.
+
+```python
+from agents import Agent, ModelSettings, function_tool
+
+@function_tool
+def get_weather(city: str) -> str:
+    """Returns weather info for the specified city."""
+    return f"The weather in {city} is sunny"
+
+agent = Agent(
+    name="Weather Agent",
+    instructions="Retrieve weather details.",
+    tools=[get_weather],
+    model_settings=ModelSettings(tool_choice="get_weather"),
+)
+```
+
+Valid values for `tool_choice`:
+
+| Value | Behavior |
+|---|---|
+| `"auto"` | LLM decides whether to use a tool |
+| `"required"` | LLM must use at least one tool |
+| `"none"` | LLM must not use any tools |
+| `"<tool_name>"` | LLM must use the named tool |
+
+---
+
+## Cloning agents
+
+Use `agent.clone(**kwargs)` to duplicate an agent and override specific fields. The clone uses `dataclasses.replace`, which performs a shallow copy—mutable fields like `tools` and `handoffs` are shared unless you pass new lists.
+
+```python
+pirate_agent = Agent(
+    name="Pirate",
+    instructions="Write like a pirate",
+    model="gpt-5.5",
+)
+
+robot_agent = pirate_agent.clone(
+    name="Robot",
+    instructions="Write like a robot",
+)
+```
+
+<Tip>
+  Cloning is a clean way to create variants of a base agent—for example, a strict version and a permissive version—without duplicating configuration.
+</Tip>
+
+---
+
+## Multi-agent patterns
+
+Two common patterns for composing agents:
+
+<CardGroup cols={2}>
+  <Card title="Manager / agents as tools" icon="sitemap">
+    A central agent invokes specialist sub-agents as tools and retains control of the conversation. The central agent sees all tool outputs and decides what to do next.
+
+    ```python
+    customer_facing_agent = Agent(
+        name="Customer-facing agent",
+        instructions="Handle all direct user communication.",
+        tools=[
+            booking_agent.as_tool(
+                tool_name="booking_expert",
+                tool_description="Handles booking questions.",
+            ),
+            refund_agent.as_tool(
+                tool_name="refund_expert",
+                tool_description="Handles refund questions.",
+            ),
+        ],
+    )
+    ```
+  </Card>
+  <Card title="Handoffs" icon="arrow-right-arrow-left">
+    One agent transfers full control of the conversation to a specialist agent. The receiving agent sees the conversation history and takes over.
+
+    ```python
+    triage_agent = Agent(
+        name="Triage agent",
+        instructions=(
+            "If they ask about booking, hand off to the booking agent. "
+            "If they ask about refunds, hand off to the refund agent."
+        ),
+        handoffs=[booking_agent, refund_agent],
+    )
+    ```
+  </Card>
+</CardGroup>

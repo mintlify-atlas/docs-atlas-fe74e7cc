@@ -1,0 +1,415 @@
+---
+title: "Models & providers: interfaces and built-in implementations"
+description: "Reference for the Model and ModelProvider interfaces, OpenAI provider classes, MultiProvider routing, and ModelSettings configuration fields."
+---
+
+The SDK separates the concept of a model from the concept of a provider. A `Model` knows how to call a single LLM endpoint; a `ModelProvider` knows how to look up a `Model` by name. You can use the built-in OpenAI implementations, route across multiple providers with `MultiProvider`, or implement your own by subclassing the abstract interfaces.
+
+---
+
+## `Model` abstract interface
+
+```python
+from agents.models.interface import Model
+```
+
+`Model` is an abstract base class. Implementations must provide both `get_response()` (non-streaming) and `stream_response()` (streaming).
+
+### Methods
+
+<ResponseField name="get_response" type="async method">
+  Fetch a complete model response.
+
+  ```python
+  async def get_response(
+      self,
+      system_instructions: str | None,
+      input: str | list[TResponseInputItem],
+      model_settings: ModelSettings,
+      tools: list[Tool],
+      output_schema: AgentOutputSchemaBase | None,
+      handoffs: list[Handoff],
+      tracing: ModelTracing,
+      *,
+      previous_response_id: str | None,
+      conversation_id: str | None,
+      prompt: ResponsePromptParam | None,
+  ) -> ModelResponse
+  ```
+</ResponseField>
+
+<ResponseField name="stream_response" type="async generator method">
+  Stream a model response as an async iterator of `ResponseStreamEvent` objects.
+
+  ```python
+  def stream_response(
+      self,
+      system_instructions: str | None,
+      input: str | list[TResponseInputItem],
+      model_settings: ModelSettings,
+      tools: list[Tool],
+      output_schema: AgentOutputSchemaBase | None,
+      handoffs: list[Handoff],
+      tracing: ModelTracing,
+      *,
+      previous_response_id: str | None,
+      conversation_id: str | None,
+      prompt: ResponsePromptParam | None,
+  ) -> AsyncIterator[TResponseStreamEvent]
+  ```
+</ResponseField>
+
+<ResponseField name="close" type="async method">
+  Release any resources held by the model. The default implementation is a no-op. Override in models that maintain persistent connections (for example, websocket transport).
+</ResponseField>
+
+<ResponseField name="get_retry_advice" type="method">
+  Return provider-specific retry guidance for a failed model request. Returns `ModelRetryAdvice | None`.
+</ResponseField>
+
+---
+
+## `ModelProvider` abstract interface
+
+```python
+from agents.models.interface import ModelProvider
+```
+
+`ModelProvider` is an abstract base class. Implementations look up a `Model` by name.
+
+### Methods
+
+<ResponseField name="get_model" type="method">
+  ```python
+  def get_model(self, model_name: str | None) -> Model
+  ```
+  Return a `Model` instance for the given name. Passing `None` returns a default model.
+</ResponseField>
+
+<ResponseField name="aclose" type="async method">
+  Release any resources held by the provider, such as cached connections or model wrappers.
+</ResponseField>
+
+---
+
+## `OpenAIProvider`
+
+```python
+from agents import OpenAIProvider
+```
+
+The default `ModelProvider` for OpenAI models. Lazily creates an `AsyncOpenAI` client and returns either `OpenAIResponsesModel` (default) or `OpenAIChatCompletionsModel`.
+
+### Constructor
+
+<ParamField path="api_key" type="str | None">
+  OpenAI API key. Defaults to `OPENAI_API_KEY` environment variable.
+</ParamField>
+
+<ParamField path="base_url" type="str | None">
+  Override the base URL. Defaults to `OPENAI_BASE_URL` environment variable.
+</ParamField>
+
+<ParamField path="websocket_base_url" type="str | None">
+  Override the WebSocket base URL for websocket transport. Defaults to `OPENAI_WEBSOCKET_BASE_URL`.
+</ParamField>
+
+<ParamField path="openai_client" type="AsyncOpenAI | None">
+  Pass an existing `AsyncOpenAI` client. Cannot be combined with `api_key` or `base_url`.
+</ParamField>
+
+<ParamField path="organization" type="str | None">
+  OpenAI organization identifier.
+</ParamField>
+
+<ParamField path="project" type="str | None">
+  OpenAI project identifier.
+</ParamField>
+
+<ParamField path="use_responses" type="bool | None">
+  Use the Responses API (`True`) or the Chat Completions API (`False`). Defaults to the SDK global setting.
+</ParamField>
+
+<ParamField path="use_responses_websocket" type="bool | None">
+  Use websocket transport for the Responses API. Defaults to the SDK global setting.
+</ParamField>
+
+<ParamField path="agent_registration" type="OpenAIAgentRegistrationConfig | None">
+  Optional agent registration configuration.
+</ParamField>
+
+### Example
+
+```python
+from agents import OpenAIProvider, Agent, Runner
+
+provider = OpenAIProvider(api_key="sk-...", use_responses=True)
+agent = Agent(name="assistant", model="gpt-4.1", model_provider=provider)
+result = await Runner.run(agent, "Hello")
+```
+
+---
+
+## `OpenAIResponsesModel`
+
+```python
+from agents.models.openai_responses import OpenAIResponsesModel
+```
+
+Calls the OpenAI Responses API. This is the model class returned by `OpenAIProvider.get_model()` when `use_responses=True`.
+
+### Constructor
+
+<ParamField path="model" type="str | ChatModel" required>
+  Model identifier, for example `"gpt-4.1"`.
+</ParamField>
+
+<ParamField path="openai_client" type="AsyncOpenAI" required>
+  The `AsyncOpenAI` client to use.
+</ParamField>
+
+<ParamField path="model_is_explicit" type="bool" default="True">
+  Whether the model name was explicitly specified by the caller (rather than resolved as a default). Affects whether the model parameter is omitted when a prompt is provided.
+</ParamField>
+
+---
+
+## `OpenAIChatCompletionsModel`
+
+```python
+from agents.models.openai_chatcompletions import OpenAIChatCompletionsModel
+```
+
+Calls the OpenAI Chat Completions API. Returned by `OpenAIProvider.get_model()` when `use_responses=False`.
+
+### Constructor
+
+<ParamField path="model" type="str | ChatModel" required>
+  Model identifier, for example `"gpt-4o"`.
+</ParamField>
+
+<ParamField path="openai_client" type="AsyncOpenAI" required>
+  The `AsyncOpenAI` client to use.
+</ParamField>
+
+---
+
+## `MultiProvider`
+
+```python
+from agents import MultiProvider
+```
+
+Routes model requests to different providers based on the prefix of the model name. The default mapping is:
+
+| Prefix | Provider |
+|--------|----------|
+| `openai/` or no prefix | `OpenAIProvider` |
+| `litellm/` | `LitellmProvider` |
+| `any-llm/` | `AnyLLMProvider` |
+
+### Constructor
+
+<ParamField path="provider_map" type="MultiProviderMap | None">
+  Custom prefix-to-provider mapping. Takes precedence over built-in prefix handling.
+</ParamField>
+
+<ParamField path="openai_api_key" type="str | None">
+  API key for the built-in OpenAI provider.
+</ParamField>
+
+<ParamField path="openai_base_url" type="str | None">
+  Base URL for the built-in OpenAI provider.
+</ParamField>
+
+<ParamField path="openai_client" type="AsyncOpenAI | None">
+  Existing client for the built-in OpenAI provider.
+</ParamField>
+
+<ParamField path="openai_use_responses" type="bool | None">
+  Whether the built-in OpenAI provider uses the Responses API.
+</ParamField>
+
+<ParamField path="openai_prefix_mode" type='"alias" | "model_id"' default='"alias"'>
+  Controls how `openai/...` model strings are interpreted. `"alias"` strips the prefix and calls the OpenAI provider with the bare model ID. `"model_id"` passes the full string as-is (useful for OpenAI-compatible endpoints).
+</ParamField>
+
+<ParamField path="unknown_prefix_mode" type='"error" | "model_id"' default='"error"'>
+  Controls what happens for prefixes not in the map. `"error"` raises `UserError`. `"model_id"` forwards the full string to the OpenAI provider.
+</ParamField>
+
+### Example
+
+```python
+from agents import MultiProvider, Agent, Runner
+
+# Route openai/ to OpenAI, litellm/ to LiteLLM
+provider = MultiProvider()
+
+agent = Agent(name="router", model_provider=provider)
+
+# Uses OpenAI (no prefix)
+result = await Runner.run(agent, "Hello", run_config=RunConfig(model="gpt-4.1"))
+
+# Uses LiteLLM
+result = await Runner.run(agent, "Hello", run_config=RunConfig(model="litellm/gpt-4o"))
+```
+
+---
+
+## `ModelSettings`
+
+```python
+from agents import ModelSettings
+```
+
+A `pydantic.dataclasses.dataclass` holding optional per-call model parameters. All fields default to `None`. Pass an instance to `RunConfig.model_settings` or directly to `Agent.model_settings`.
+
+### Fields
+
+<ResponseField name="temperature" type="float | None">
+  Sampling temperature. Higher values produce more varied output.
+</ResponseField>
+
+<ResponseField name="top_p" type="float | None">
+  Nucleus sampling probability. Alternative to `temperature`.
+</ResponseField>
+
+<ResponseField name="frequency_penalty" type="float | None">
+  Penalty applied to tokens based on their cumulative frequency. Chat Completions only.
+</ResponseField>
+
+<ResponseField name="presence_penalty" type="float | None">
+  Penalty applied to tokens that have already appeared. Chat Completions only.
+</ResponseField>
+
+<ResponseField name="tool_choice" type='Literal["auto", "required", "none"] | str | MCPToolChoice | None'>
+  How the model selects tools. `"auto"` lets the model decide; `"required"` forces a tool call; `"none"` prevents tool use. Pass a string tool name to force a specific tool.
+</ResponseField>
+
+<ResponseField name="parallel_tool_calls" type="bool | None">
+  Allow the model to call multiple tools in a single turn. `None` defers to the provider default (usually `True`).
+</ResponseField>
+
+<ResponseField name="truncation" type='"auto" | "disabled" | None'>
+  Input truncation strategy. Responses API only.
+</ResponseField>
+
+<ResponseField name="max_tokens" type="int | None">
+  Maximum number of output tokens to generate.
+</ResponseField>
+
+<ResponseField name="reasoning" type="Reasoning | None">
+  Configuration for reasoning models. See the [OpenAI reasoning guide](https://platform.openai.com/docs/guides/reasoning).
+</ResponseField>
+
+<ResponseField name="verbosity" type='"low" | "medium" | "high" | None'>
+  Constrains the verbosity of the model's response.
+</ResponseField>
+
+<ResponseField name="metadata" type="dict[str, str] | None">
+  Metadata to attach to the model response call.
+</ResponseField>
+
+<ResponseField name="store" type="bool | None">
+  Whether to store the generated response for later retrieval. Responses API enables this automatically when unset.
+</ResponseField>
+
+<ResponseField name="prompt_cache_retention" type='"in_memory" | "24h" | None'>
+  Prompt cache retention policy. Set `"24h"` to enable extended caching.
+</ResponseField>
+
+<ResponseField name="response_include" type="list[ResponseIncludable | str] | None">
+  Additional output fields to include in the Responses API response.
+</ResponseField>
+
+<ResponseField name="top_logprobs" type="int | None">
+  Number of top tokens to return log probabilities for. Automatically includes `"message.output_text.logprobs"` in the response.
+</ResponseField>
+
+<ResponseField name="extra_query" type="Query | None">
+  Additional query parameters to pass through to the API.
+</ResponseField>
+
+<ResponseField name="extra_body" type="Body | None">
+  Additional body fields to pass through to the API.
+</ResponseField>
+
+<ResponseField name="extra_headers" type="Headers | None">
+  Additional headers to pass through to the API.
+</ResponseField>
+
+<ResponseField name="extra_args" type="dict[str, Any] | None">
+  Arbitrary keyword arguments passed directly to the underlying API call. Use with caution.
+</ResponseField>
+
+<ResponseField name="retry" type="ModelRetrySettings | None">
+  Runner-managed retry settings for model calls. Opt-in per agent or per run.
+</ResponseField>
+
+### Methods
+
+<ResponseField name="resolve" type="method">
+  ```python
+  def resolve(self, override: ModelSettings | None) -> ModelSettings
+  ```
+  Produce a new `ModelSettings` by overlaying non-`None` values from `override` on top of this instance.
+</ResponseField>
+
+### Example
+
+```python
+from agents import Agent, ModelSettings
+
+agent = Agent(
+    name="precise",
+    model="gpt-4.1",
+    model_settings=ModelSettings(
+        temperature=0.2,
+        max_tokens=1024,
+        tool_choice="required",
+    ),
+)
+```
+
+---
+
+## `ModelTracing` enum
+
+```python
+from agents.models.interface import ModelTracing
+```
+
+Controls what data is recorded in tracing spans for model calls.
+
+| Value | Description |
+|-------|-------------|
+| `DISABLED` | Tracing is disabled entirely. |
+| `ENABLED` | Tracing is enabled and inputs/outputs are included. |
+| `ENABLED_WITHOUT_DATA` | Tracing is enabled but inputs/outputs are excluded. |
+
+---
+
+## Extension providers
+
+### LiteLLM provider
+
+Install with `pip install openai-agents[litellm]`. Use the `litellm/` prefix with `MultiProvider`, or import directly:
+
+```python
+from agents.extensions.models.litellm_provider import LitellmProvider
+
+provider = LitellmProvider()
+agent = Agent(name="assistant", model="claude-3-5-sonnet-20241022", model_provider=provider)
+```
+
+### Any-LLM provider
+
+Install with `pip install openai-agents[any-llm]`. Use the `any-llm/` prefix with `MultiProvider`, or import directly:
+
+```python
+from agents.extensions.models.any_llm_provider import AnyLLMProvider
+
+provider = AnyLLMProvider()
+agent = Agent(name="assistant", model="openrouter/openai/gpt-4o", model_provider=provider)
+```

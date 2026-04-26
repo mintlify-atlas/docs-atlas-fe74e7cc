@@ -1,81 +1,195 @@
 ---
-title: "Quickstart"
-description: "Start building awesome documentation in minutes"
-icon: 'rocket'
+title: "Quickstart: build and run your first agent"
+description: "Install the OpenAI Agents SDK, run your first agent, add function tools, and wire up multi-agent handoffs with triage routing — all in under 10 minutes."
 ---
 
-## Get started in three steps
+This guide takes you from a blank project to a working multi-agent system. You will install the SDK, run a single agent, give it a tool, and then build a triage workflow that routes questions to specialist agents.
 
-Get your documentation site running locally and make your first customization.
+## Prerequisites
 
-### Step 1: Set up your local environment
+- Python 3.10 or later
+- An [OpenAI API key](https://platform.openai.com/docs/quickstart#create-and-export-an-api-key)
 
-<AccordionGroup>
-  <Accordion icon="copy" title="Clone your docs locally">
-    During the onboarding process, you created a GitHub repository with your docs content if you didn't already have one. You can find a link to this repository in your [dashboard](https://dashboard.mintlify.com).
-    
-    To clone the repository locally so that you can make and preview changes to your docs, follow the [Cloning a repository](https://docs.github.com/en/repositories/creating-and-managing-repositories/cloning-a-repository) guide in the GitHub docs.
-  </Accordion>
-  <Accordion icon="rectangle-terminal" title="Start the preview server">
-    1. Install the Mintlify CLI: `npm i -g mint`
-    2. Navigate to your docs directory and run: `mint dev`
-    3. Open `http://localhost:3000` to see your docs live!
-    
-    <Tip>Your preview updates automatically as you edit files.</Tip>
-  </Accordion>
-</AccordionGroup>
+<Steps>
 
-### Step 2: Deploy your changes
+<Step title="Create a project and install the SDK">
 
-<AccordionGroup>
-  <Accordion icon="github" title="Install our GitHub app">
-    Install the Mintlify GitHub app from your [dashboard](https://dashboard.mintlify.com/settings/organization/github-app).
-    
-    Our GitHub app automatically deploys your changes to your docs site, so you don't need to manage deployments yourself.
-</Accordion>
-<Accordion icon="palette" title="Update your site name and colors">
-    For a first change, let's update the name and colors of your docs site.
+Create a project directory and a virtual environment, then install the SDK.
 
-    1. Open `docs.json` in your editor.
-    2. Change the `"name"` field to your project name.
-    3. Update the `"colors"` to match your brand.
-    4. Save and see your changes instantly at `http://localhost:3000`.
+<CodeGroup>
 
-    <Tip>Try changing the primary color to see an immediate difference!</Tip>
-  </Accordion>
-</AccordionGroup>
+```bash pip
+mkdir my_project
+cd my_project
+python -m venv .venv
+source .venv/bin/activate
+pip install openai-agents
+```
 
-### Step 3: Go live
+```bash uv
+mkdir my_project
+cd my_project
+uv add openai-agents
+```
 
-<Accordion icon="rocket" title="Publish your docs">
-  1. Commit and push your changes.
-  2. Your docs will update and be live in moments!
-</Accordion>
+</CodeGroup>
+
+</Step>
+
+<Step title="Set your API key">
+
+The SDK reads your key from the `OPENAI_API_KEY` environment variable. Set it in your shell before running any agent.
+
+```bash
+export OPENAI_API_KEY=sk-...
+```
+
+<Tip>
+  If you cannot set the environment variable before your app starts, call `set_default_openai_key()` at startup instead. See [Configuration](/configuration) for details.
+</Tip>
+
+</Step>
+
+<Step title="Create and run your first agent">
+
+Agents are defined with a `name` and `instructions`. Pass the agent and an input string to `Runner.run()` to execute it.
+
+```python
+import asyncio
+from agents import Agent, Runner
+
+agent = Agent(
+    name="History Tutor",
+    instructions="You answer history questions clearly and concisely.",
+)
+
+async def main():
+    result = await Runner.run(agent, "When did the Roman Empire fall?")
+    print(result.final_output)
+
+if __name__ == "__main__":
+    asyncio.run(main())
+```
+
+`Runner.run()` is async. For scripts and notebooks where you want a synchronous call, use `Runner.run_sync()` instead.
+
+```python
+from agents import Agent, Runner
+
+agent = Agent(name="Assistant", instructions="You are a helpful assistant")
+result = Runner.run_sync(agent, "Write a haiku about recursion in programming.")
+print(result.final_output)
+```
+
+</Step>
+
+<Step title="Give your agent tools">
+
+Decorate any Python function with `@function_tool` to make it available to the agent. The SDK generates the JSON schema automatically from the function signature and docstring.
+
+```python
+import asyncio
+from agents import Agent, Runner, function_tool
+
+
+@function_tool
+def history_fun_fact() -> str:
+    """Return a short history fact."""
+    return "Sharks are older than trees."
+
+
+agent = Agent(
+    name="History Tutor",
+    instructions="Answer history questions clearly. Use history_fun_fact when it helps.",
+    tools=[history_fun_fact],
+)
+
+
+async def main():
+    result = await Runner.run(
+        agent,
+        "Tell me something surprising about ancient life on Earth.",
+    )
+    print(result.final_output)
+
+
+if __name__ == "__main__":
+    asyncio.run(main())
+```
+
+</Step>
+
+<Step title="Add multi-agent handoffs">
+
+Handoffs let a routing agent delegate to a specialist for a specific part of the conversation. The specialist takes over and produces the final answer.
+
+Define the specialist agents first, then add them to a triage agent's `handoffs` list. The `handoff_description` tells the routing agent when to delegate.
+
+```python
+import asyncio
+from agents import Agent, Runner
+
+history_tutor_agent = Agent(
+    name="History Tutor",
+    handoff_description="Specialist agent for historical questions",
+    instructions="You answer history questions clearly and concisely.",
+)
+
+math_tutor_agent = Agent(
+    name="Math Tutor",
+    handoff_description="Specialist agent for math questions",
+    instructions="You explain math step by step and include worked examples.",
+)
+
+triage_agent = Agent(
+    name="Triage Agent",
+    instructions="Route each homework question to the right specialist.",
+    handoffs=[history_tutor_agent, math_tutor_agent],
+)
+
+
+async def main():
+    result = await Runner.run(
+        triage_agent,
+        "Who was the first president of the United States?",
+    )
+    print(result.final_output)
+    print(f"Answered by: {result.last_agent.name}")
+
+
+if __name__ == "__main__":
+    asyncio.run(main())
+```
+
+`result.last_agent` tells you which agent produced the final output, which is useful for debugging and logging.
+
+<Note>
+  This quickstart uses handoffs because they are the shortest first example. For the manager-style pattern where an orchestrator stays in control and calls specialists as tools, see [Agent orchestration](/advanced/multi-agent).
+</Note>
+
+</Step>
+
+<Step title="View your traces">
+
+The SDK sends traces to OpenAI by default. Navigate to the [Trace viewer in the OpenAI Dashboard](https://platform.openai.com/traces) to inspect your agent runs, tool calls, and handoffs.
+
+</Step>
+
+</Steps>
 
 ## Next steps
 
-Now that you have your docs running, explore these key features:
-
 <CardGroup cols={2}>
-
-<Card title="Write Content" icon="pen-to-square" href="/essentials/markdown">
-  Learn MDX syntax and start writing your documentation.
-</Card>
-
-<Card title="Customize style" icon="palette" href="/essentials/settings">
-  Make your docs match your brand perfectly.
-</Card>
-
-<Card title="Add code examples" icon="square-code" href="/essentials/code">
-  Include syntax-highlighted code blocks.
-</Card>
-
-<Card title="API documentation" icon="code" href="/api-reference/introduction">
-  Auto-generate API docs from OpenAPI specs.
-</Card>
-
+  <Card title="Agents" icon="robot" href="/concepts/agents">
+    Configure instructions, tools, output types, handoffs, and guardrails on an agent.
+  </Card>
+  <Card title="Running agents" icon="play" href="/concepts/running-agents">
+    Understand RunConfig, multi-turn memory strategies, and sessions.
+  </Card>
+  <Card title="Tools" icon="wrench" href="/concepts/tools">
+    Add function tools, hosted tools, and agents as tools.
+  </Card>
+  <Card title="Guardrails" icon="shield-halved" href="/concepts/guardrails">
+    Validate inputs and outputs in parallel with agent execution.
+  </Card>
 </CardGroup>
-
-<Note>
-  **Need help?** See our [full documentation](https://mintlify.com/docs) or join our [community](https://mintlify.com/community).
-</Note>

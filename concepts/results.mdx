@@ -1,0 +1,249 @@
+---
+title: "Results: output, history, run items, and interruptions"
+description: "Access final_output and run items from RunResult and RunResultStreaming. Covers to_input_list(), last_agent, raw_responses, and resuming interrupted runs."
+---
+
+Every call to a `Runner` method returns a result object. `Runner.run()` and `Runner.run_sync()` return a `RunResult`; `Runner.run_streamed()` returns a `RunResultStreaming`. Both inherit from `RunResultBase`, which exposes the shared result surface.
+
+## Quick reference
+
+| If you need... | Use |
+|---|---|
+| The final answer to show the user | `result.final_output` |
+| A next-turn input list for manual chat loops | `result.to_input_list()` |
+| Rich metadata about what happened (tools, handoffs, approvals) | `result.new_items` |
+| The agent to use for the next user turn | `result.last_agent` |
+| Chaining with `previous_response_id` | `result.last_response_id` |
+| Pending approvals and a resumable snapshot | `result.interruptions` and `result.to_state()` |
+| Raw model response objects | `result.raw_responses` |
+| Guardrail diagnostics | `result.input_guardrail_results`, `result.output_guardrail_results` |
+
+---
+
+## Final output
+
+`result.final_output` contains the last agent's final output for the run.
+
+- `str` — if the last agent had no `output_type`
+- An instance of `last_agent.output_type` — if a structured output type was set
+- `None` — if the run stopped before producing a final output (for example, because it paused on an approval interruption)
+
+```python
+from agents import Agent, Runner
+
+agent = Agent(name="Assistant", instructions="You are a helpful assistant")
+result = await Runner.run(agent, "Write a haiku about recursion in programming.")
+print(result.final_output)
+```
+
+<Note>
+  `final_output` is typed as `Any`. Because handoffs can change which agent finishes the run, the SDK cannot statically determine all possible output types.
+</Note>
+
+In streaming mode, `final_output` stays `None` until the stream iterator has fully finished.
+
+---
+
+## Run items
+
+`result.new_items` gives you the richest view of what happened during the run. Each item carries the agent that produced it, metadata about tool calls and handoffs, and the raw content.
+
+Common item types:
+
+| Item type | Description |
+|---|---|
+| `MessageOutputItem` | Assistant text output |
+| `ReasoningItem` | Model reasoning items |
+| `ToolCallItem` | A tool call the model emitted |
+| `ToolCallOutputItem` | The result returned from a tool call |
+| `ToolApprovalItem` | A tool call that paused for human approval |
+| `HandoffCallItem` | A handoff request emitted by the model |
+| `HandoffOutputItem` | The completed handoff transfer |
+| `ToolSearchCallItem` | A tool search request (when using `ToolSearchTool`) |
+| `ToolSearchOutputItem` | The loaded tools from a tool search |
+
+```python
+from agents.items import MessageOutputItem, ToolCallItem, ToolCallOutputItem
+
+for item in result.new_items:
+    if isinstance(item, MessageOutputItem):
+        print(f"[{item.agent.name}] says: {item.raw_item.content}")
+    elif isinstance(item, ToolCallItem):
+        print(f"Tool called: {item.raw_item.name}")
+    elif isinstance(item, ToolCallOutputItem):
+        print(f"Tool output: {item.output}")
+```
+
+<Tip>
+  Use `new_items` instead of `to_input_list()` when you need agent associations, tool outputs, handoff boundaries, or approval metadata for logs and UIs.
+</Tip>
+
+---
+
+## Input list and conversation history
+
+### to_input_list()
+
+`result.to_input_list()` returns a plain input-item list suitable for passing as the `input` argument on the next `Runner.run()` call.
+
+```python
+from agents import Agent, Runner
+
+async def main():
+    agent = Agent(name="Assistant", instructions="Reply very concisely.")
+
+    # First turn
+    result = await Runner.run(agent, "What city is the Golden Gate Bridge in?")
+    print(result.final_output)  # San Francisco
+
+    # Second turn — chain the full history
+    new_input = result.to_input_list() + [{"role": "user", "content": "What state is it in?"}]
+    result = await Runner.run(agent, new_input)
+    print(result.final_output)  # California
+```
+
+`to_input_list()` accepts a `mode` parameter:
+- `"preserve_all"` (default) — includes the full converted history from `new_items`
+- `"normalized"` — prefers canonical continuation input when handoff filtering has rewritten model history
+
+---
+
+## Continuing a conversation
+
+### Next-turn agent
+
+`result.last_agent` is the last agent that ran. After handoffs, this is often the right agent to use for the next user turn.
+
+```python
+# In multi-agent workflows, reuse last_agent for the next turn.
+result = await Runner.run(triage_agent, "I need help with a refund.")
+next_agent = result.last_agent  # May be the refund_agent after a handoff
+
+result = await Runner.run(next_agent, result.to_input_list() + [{"role": "user", "content": "Order #12345"}])
+```
+
+### Response chaining
+
+`result.last_response_id` is the latest model response ID. Pass it back as `previous_response_id` to continue an OpenAI Responses API chain without resending the full history.
+
+```python
+previous_response_id = None
+
+while True:
+    user_input = input("You: ")
+    result = await Runner.run(
+        agent,
+        user_input,
+        previous_response_id=previous_response_id,
+        auto_previous_response_id=True,
+    )
+    previous_response_id = result.last_response_id
+    print(f"Assistant: {result.final_output}")
+```
+
+---
+
+## Interruptions and resuming
+
+If a tool requires human approval before executing, the run pauses and the pending items appear in `result.interruptions`. Capture a resumable snapshot with `result.to_state()`, approve or reject each interruption, and resume with `Runner.run()`.
+
+```python
+from agents import Agent, Runner
+
+agent = Agent(name="Assistant", instructions="Use tools when needed.")
+result = await Runner.run(agent, "Delete temp files that are no longer needed.")
+
+if result.interruptions:
+    state = result.to_state()
+    for interruption in result.interruptions:
+        state.approve(interruption)
+    result = await Runner.run(agent, state)
+```
+
+<Note>
+  For streaming runs, finish consuming `stream_events()` before checking `result.interruptions` and calling `result.to_state()`.
+</Note>
+
+---
+
+## Streaming results
+
+`RunResultStreaming` adds streaming-specific controls on top of the shared `RunResultBase` surface.
+
+```python
+from agents import Agent, Runner
+
+agent = Agent(name="Assistant", instructions="Be concise.")
+result = Runner.run_streamed(agent, "Explain recursion.")
+
+async for event in result.stream_events():
+    if event.type == "raw_response_event":
+        continue
+    print(event.type, event)
+
+# After the stream ends, the result is fully populated.
+print(result.final_output)
+```
+
+Streaming-specific properties:
+
+| Property / method | Description |
+|---|---|
+| `stream_events()` | Async iterator of semantic stream events |
+| `current_agent` | The active agent mid-run (updates on handoffs) |
+| `is_complete` | Whether the streamed run has fully finished |
+| `cancel()` | Stop the run immediately or after the current turn |
+
+<Warning>
+  Keep consuming `stream_events()` until the async iterator finishes. Summary properties like `final_output`, `interruptions`, and `raw_responses` may still be settling after the last visible token arrives. If you call `cancel()`, continue consuming events so cleanup can finish correctly.
+</Warning>
+
+---
+
+## Raw responses and guardrail results
+
+`result.raw_responses` contains the raw `ModelResponse` objects from each model call in the run. Multi-step runs (with tool calls or handoffs) produce more than one response.
+
+Guardrail results are accumulated across the run:
+
+```python
+# Agent-level guardrail results
+for gr in result.input_guardrail_results:
+    print(gr.guardrail.get_name(), gr.output.tripwire_triggered)
+
+for gr in result.output_guardrail_results:
+    print(gr.guardrail.get_name(), gr.output.tripwire_triggered)
+
+# Tool-level guardrail results
+for gr in result.tool_input_guardrail_results:
+    print(gr)
+
+for gr in result.tool_output_guardrail_results:
+    print(gr)
+```
+
+---
+
+## Agent-as-tool metadata
+
+When a result comes from a nested `Agent.as_tool()` run, `result.agent_tool_invocation` exposes:
+- `tool_name`
+- `tool_call_id`
+- `tool_arguments`
+
+This is especially useful inside `custom_output_extractor` when you need the outer tool name or call ID while post-processing the nested result.
+
+```python
+async def extract_json_payload(run_result: RunResult) -> str:
+    from agents.items import ToolCallOutputItem
+    for item in reversed(run_result.new_items):
+        if isinstance(item, ToolCallOutputItem) and item.output.strip().startswith("{"):
+            return item.output.strip()
+    return "{}"
+
+json_tool = data_agent.as_tool(
+    tool_name="get_data_json",
+    tool_description="Run the data agent and return only its JSON payload",
+    custom_output_extractor=extract_json_payload,
+)
+```

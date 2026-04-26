@@ -1,0 +1,249 @@
+---
+title: "RunState — OpenAI Agents SDK pause/resume reference"
+description: "Reference for RunState: serializable run snapshots for HITL flows, approve/reject methods, to_json/from_json serialization, and schema version history."
+---
+
+`RunState` is a serializable snapshot of an agent run. It is the durable boundary for human-in-the-loop (HITL) flows: when a run is interrupted (e.g. because a tool requires approval), the run pauses and returns a `RunResult` that carries a `RunState`. You inspect the pending tool approvals, call `approve()` or `reject()`, then pass the same `RunState` back to `Runner.run()` to continue.
+
+`RunState` can also be serialized to JSON so that interrupted runs survive process restarts or cross-service boundaries.
+
+```python
+result = await Runner.run(agent, "Deploy to production")
+
+if result.interruptions:
+    state = result.to_state()
+    state.approve(result.interruptions[0])
+    resumed = await Runner.run(agent, state)
+```
+
+## Constructor
+
+`RunState` is created internally by the runner. You do not typically instantiate it directly.
+
+```python
+RunState(
+    context: RunContextWrapper[TContext],
+    original_input: str | list[Any],
+    starting_agent: TAgent,
+    max_turns: int = 10,
+    *,
+    conversation_id: str | None = None,
+    previous_response_id: str | None = None,
+    auto_previous_response_id: bool = False,
+)
+```
+
+## Approval methods
+
+### `get_interruptions() -> list[ToolApprovalItem]`
+
+Returns the list of pending `ToolApprovalItem` objects if the current step is an interruption, or an empty list otherwise.
+
+### `approve(approval_item, always_approve=False)`
+
+Marks a tool call as approved. Call this on each `ToolApprovalItem` before passing the state back to `Runner.run()`.
+
+<ParamField path="approval_item" type="ToolApprovalItem" required>
+  The item to approve, obtained from `get_interruptions()` or `result.interruptions`.
+</ParamField>
+
+<ParamField path="always_approve" type="bool" default="False">
+  When `True`, all future calls to the same tool are auto-approved without another interruption.
+</ParamField>
+
+### `reject(approval_item, always_reject=False, *, rejection_message=None)`
+
+Marks a tool call as rejected. The run resumes but the tool call result is replaced with a rejection message.
+
+<ParamField path="approval_item" type="ToolApprovalItem" required>
+  The item to reject.
+</ParamField>
+
+<ParamField path="always_reject" type="bool" default="False">
+  When `True`, all future calls to the same tool are auto-rejected.
+</ParamField>
+
+<ParamField path="rejection_message" type="str | None" default="None">
+  Custom message sent to the model explaining the rejection. When `None`, the run-level `tool_error_formatter` or the SDK default is used.
+</ParamField>
+
+## Serialization
+
+### `to_json(...) -> dict[str, Any]`
+
+Serializes the run state to a JSON-compatible dictionary. The output includes the schema version, current agent, model responses, generated items, context, approvals, guardrail results, and tracing state.
+
+<ParamField path="context_serializer" type="Callable[[Any], Mapping[str, Any]] | None" default="None">
+  Function to serialize non-mapping context objects. Required when the context is a custom class that is not a `Mapping`, Pydantic model, or dataclass, and `strict_context=True`.
+</ParamField>
+
+<ParamField path="strict_context" type="bool" default="False">
+  When `True`, raises `UserError` if a non-mapping context is present but no `context_serializer` is provided.
+</ParamField>
+
+<ParamField path="include_tracing_api_key" type="bool" default="False">
+  When `True`, includes the tracing API key in the serialized trace payload.
+</ParamField>
+
+**Context serialization behavior:**
+
+| Context type | Serialized via | Requires deserializer |
+|---|---|---|
+| `None` | `"none"` | No |
+| `Mapping` (e.g. `dict`) | `"mapping"` | No — round-trips directly |
+| Pydantic model | `"model_dump"` | Yes — original type is lost |
+| Dataclass | `"asdict"` | Yes — original type is lost |
+| Custom (non-serializable) | `"omitted"` | Yes — stored as `{}` |
+| With `context_serializer` | `"context_serializer"` | Yes |
+
+### `to_string(...) -> str`
+
+Identical parameters to `to_json()`. Returns the result serialized as a JSON string with 2-space indentation.
+
+```python
+state_json = state.to_string()
+# Store in a database, pass over HTTP, etc.
+```
+
+## Deserialization
+
+### `RunState.from_string(initial_agent, state_string, ...) -> RunState` *(async static method)*
+
+Deserializes a `RunState` from a JSON string produced by `to_string()`.
+
+<ParamField path="initial_agent" type="Agent[Any]" required>
+  The starting agent, used to rebuild the agent map for agent-reference resolution.
+</ParamField>
+
+<ParamField path="state_string" type="str" required>
+  The JSON string previously returned by `to_string()`.
+</ParamField>
+
+<ParamField path="context_override" type="Mapping[str, Any] | RunContextWrapper[Any] | None" default="None">
+  Supply a context object to use instead of the serialized one. Use this when the serialized context was omitted or when you need to supply a live object (e.g. a database connection).
+</ParamField>
+
+<ParamField path="context_deserializer" type="Callable[[Mapping[str, Any]], Any] | None" default="None">
+  Function to rebuild the original context type from the serialized mapping. Required when the context was serialized from a Pydantic model or dataclass and `strict_context=True`.
+</ParamField>
+
+<ParamField path="strict_context" type="bool" default="False">
+  When `True`, raises `UserError` if a non-mapping context is present but neither a `context_deserializer` nor `context_override` is provided.
+</ParamField>
+
+### `RunState.from_json(initial_agent, state_json, ...) -> RunState` *(async static method)*
+
+Identical to `from_string()` but accepts a dictionary instead of a JSON string. Use this when you have already parsed the JSON (e.g. from a database or API response body).
+
+## Schema versions
+
+`RunState` uses an explicit schema version to guard against incompatible deserializations. The current version is available as `CURRENT_SCHEMA_VERSION` in `agents.run_state`.
+
+| Version | Summary |
+|---|---|
+| `1.0` | Initial RunState snapshot format for HITL pause/resume flows. |
+| `1.1` | Same payload as 1.0, but introduces explicit backward-read support policy. |
+| `1.2` | Persists `reasoning_item_id_policy` for resumed and streamed follow-up turns. |
+| `1.3` | Updates resumed trace semantics to reattach traces without duplicate starts. |
+| `1.4` | Stores `request_id` alongside each serialized model response. |
+| `1.5` | Renumbered unreleased baseline for tool-search snapshots and richer tool metadata. |
+| `1.6` | Persists explicit approval rejection messages across resume flows. |
+| `1.7` | Persists duplicate-name agent identities across agent-owned state and sandbox resume state. |
+| `1.8` | Persists SDK-generated prompt cache keys across resume flows. |
+| `1.9` | Persists pending custom tool calls and tool origin metadata across resume flows. |
+
+`to_json()` always emits the current schema version. Older SDKs reject newer or unsupported versions (fail-fast forward compatibility). Unreleased intermediate schema versions may be renumbered or squashed before release.
+
+## Usage examples
+
+### Basic HITL flow
+
+```python
+import asyncio
+from agents import Agent, Runner, function_tool
+
+@function_tool(needs_approval=True)
+def delete_file(path: str) -> str:
+    """Permanently delete a file."""
+    import os
+    os.remove(path)
+    return f"Deleted {path}"
+
+agent = Agent(name="File manager", tools=[delete_file])
+
+async def main():
+    result = await Runner.run(agent, "Delete /tmp/old_data.csv")
+
+    for item in result.interruptions:
+        print(f"Approve deletion of {item.tool_name}? (y/n)")
+        if input().strip() == "y":
+            result.to_state().approve(item)
+        else:
+            result.to_state().reject(item, rejection_message="User declined.")
+
+    final = await Runner.run(agent, result.to_state())
+    print(final.final_output)
+
+asyncio.run(main())
+```
+
+### Persisting and resuming across processes
+
+```python
+import asyncio
+from agents import Agent, Runner
+from agents.run_state import RunState
+
+agent = Agent(name="Long runner", instructions="Complete multi-step tasks.")
+
+async def start():
+    result = await Runner.run(agent, "Analyze and summarize quarterly reports.")
+    if result.interruptions:
+        # Persist to database
+        state_str = result.to_state().to_string()
+        with open("pending_run.json", "w") as f:
+            f.write(state_str)
+        print("Run paused, state saved.")
+
+async def resume():
+    with open("pending_run.json") as f:
+        state_str = f.read()
+
+    agent = Agent(name="Long runner", instructions="Complete multi-step tasks.")
+    state = await RunState.from_string(agent, state_str)
+
+    # Approve all pending items
+    for item in state.get_interruptions():
+        state.approve(item)
+
+    result = await Runner.run(agent, state)
+    print(result.final_output)
+```
+
+### Custom context serialization
+
+```python
+from dataclasses import dataclass, asdict
+from agents.run_state import RunState
+
+@dataclass
+class MyCtx:
+    user_id: str
+    tenant: str
+
+def serialize_ctx(ctx: MyCtx) -> dict:
+    return asdict(ctx)
+
+def deserialize_ctx(data: dict) -> MyCtx:
+    return MyCtx(**data)
+
+# Serialize
+state_json = state.to_json(context_serializer=serialize_ctx)
+
+# Deserialize
+restored = await RunState.from_json(
+    agent,
+    state_json,
+    context_deserializer=deserialize_ctx,
+)
+```

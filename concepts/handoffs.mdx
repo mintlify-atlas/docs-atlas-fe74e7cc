@@ -1,0 +1,201 @@
+---
+title: "Handoffs: delegate conversation to specialist agents"
+description: "Transfer conversation control between agents. Covers handoff(), input_type, input_filter, on_handoff callbacks, and choosing handoffs vs. agents as tools."
+---
+
+A handoff transfers full control of a conversation from one agent to another. The receiving agent picks up the full conversation history and takes over the run. Handoffs are represented to the LLM as tool calls—a triage agent offered a handoff to a `Refund Agent` sees a tool named `transfer_to_refund_agent`.
+
+## Creating a handoff
+
+Every agent has a `handoffs` parameter. Pass an `Agent` directly, or use the `handoff()` function to customize the behavior.
+
+```python
+from agents import Agent, handoff
+
+billing_agent = Agent(name="Billing agent")
+refund_agent = Agent(name="Refund agent")
+
+# Pass the agent directly, or wrap it with handoff() for customization.
+triage_agent = Agent(
+    name="Triage agent",
+    handoffs=[billing_agent, handoff(refund_agent)],
+)
+```
+
+---
+
+## Customizing with handoff()
+
+The `handoff()` function accepts the following parameters:
+
+<AccordionGroup>
+  <Accordion title="tool_name_override and tool_description_override">
+    Override the default tool name (`transfer_to_<agent_name>`) and description.
+
+    ```python
+    from agents import Agent, handoff, RunContextWrapper
+
+    def on_handoff(ctx: RunContextWrapper[None]):
+        print("Handoff called")
+
+    agent = Agent(name="My agent")
+    handoff_obj = handoff(
+        agent=agent,
+        on_handoff=on_handoff,
+        tool_name_override="custom_handoff_tool",
+        tool_description_override="Custom description",
+    )
+    ```
+  </Accordion>
+
+  <Accordion title="on_handoff and input_type">
+    Run a callback when the handoff is invoked. Use `input_type` to let the LLM pass structured metadata—such as a reason or priority—to the callback.
+
+    ```python
+    from pydantic import BaseModel
+    from agents import Agent, handoff, RunContextWrapper
+
+    class EscalationData(BaseModel):
+        reason: str
+
+    async def on_handoff(ctx: RunContextWrapper[None], input_data: EscalationData):
+        print(f"Escalation agent called with reason: {input_data.reason}")
+
+    agent = Agent(name="Escalation agent")
+    handoff_obj = handoff(
+        agent=agent,
+        on_handoff=on_handoff,
+        input_type=EscalationData,
+    )
+    ```
+
+    `input_type` describes the arguments for the handoff tool call itself. It does not replace the receiving agent's main conversation input or choose a different destination.
+  </Accordion>
+
+  <Accordion title="input_filter">
+    Control what conversation history the receiving agent sees. The filter function receives a `HandoffInputData` and must return a new `HandoffInputData`.
+
+    ```python
+    from agents import Agent, handoff
+    from agents.extensions import handoff_filters
+
+    agent = Agent(name="FAQ agent")
+    handoff_obj = handoff(
+        agent=agent,
+        input_filter=handoff_filters.remove_all_tools,
+    )
+    ```
+
+    `HandoffInputData` contains:
+    - `input_history` — conversation history before `Runner.run()` started
+    - `pre_handoff_items` — items generated before the turn where the handoff was invoked
+    - `new_items` — items from the current turn, including the handoff call and response
+    - `input_items` — optional override: items to forward to the next agent (keeps `new_items` intact for session history)
+    - `run_context` — the active `RunContextWrapper` at handoff time
+  </Accordion>
+
+  <Accordion title="is_enabled">
+    Conditionally enable or disable the handoff at runtime using a bool or a callable.
+
+    ```python
+    from agents import Agent, handoff, RunContextWrapper, AgentBase
+
+    def should_escalate(ctx: RunContextWrapper, agent: AgentBase) -> bool:
+        return ctx.context.user_tier == "enterprise"
+
+    handoff_obj = handoff(
+        agent=escalation_agent,
+        is_enabled=should_escalate,
+    )
+    ```
+  </Accordion>
+</AccordionGroup>
+
+---
+
+## When to use input_type
+
+Use `input_type` when the handoff needs a small piece of model-generated metadata such as `reason`, `language`, `priority`, or `summary`.
+
+```python
+from pydantic import BaseModel
+from agents import Agent, handoff, RunContextWrapper
+
+class TriageData(BaseModel):
+    reason: str
+    priority: str
+
+async def log_triage(ctx: RunContextWrapper[None], data: TriageData):
+    print(f"Handing off: reason={data.reason}, priority={data.priority}")
+
+refund_agent = Agent(name="Refund agent")
+handoff_obj = handoff(
+    agent=refund_agent,
+    on_handoff=log_triage,
+    input_type=TriageData,
+)
+```
+
+Choose a different mechanism when:
+- You have existing app state or dependencies — put them in `RunContextWrapper.context`
+- You want to change what history the receiving agent sees — use `input_filter` or `RunConfig.nest_handoff_history`
+- You need structured input for a nested specialist without transferring the conversation — use `Agent.as_tool(parameters=...)`
+
+---
+
+## Input filter helpers
+
+Common input filter patterns are available in `agents.extensions.handoff_filters`:
+
+```python
+from agents import Agent, handoff
+from agents.extensions import handoff_filters
+
+agent = Agent(name="FAQ agent")
+
+# Remove all tool calls from the history before passing to the new agent.
+handoff_obj = handoff(
+    agent=agent,
+    input_filter=handoff_filters.remove_all_tools,
+)
+```
+
+---
+
+## Recommended prompts
+
+To help the LLM understand when to use a handoff, add the recommended prefix to your agent instructions:
+
+```python
+from agents import Agent
+from agents.extensions.handoff_prompt import RECOMMENDED_PROMPT_PREFIX
+
+billing_agent = Agent(
+    name="Billing agent",
+    instructions=f"""{RECOMMENDED_PROMPT_PREFIX}
+    <Fill in the rest of your prompt here>.""",
+)
+```
+
+---
+
+## Handoffs vs. agents as tools
+
+<CardGroup cols={2}>
+  <Card title="Use handoffs when..." icon="arrow-right-arrow-left">
+    - A specialist should take over the entire conversation
+    - You want decentralized, peer-to-peer routing
+    - The routing decision is one-way (triage → specialist)
+    - Each agent has a single focused responsibility
+  </Card>
+  <Card title="Use agents as tools when..." icon="sitemap">
+    - A central orchestrator retains control of the conversation
+    - Multiple specialists may be called within a single turn
+    - The orchestrator needs to synthesize results from sub-agents
+    - You want the central agent to decide what to do after each specialist call
+  </Card>
+</CardGroup>
+
+<Note>
+  Handoffs stay within a single `Runner.run()` call. Input guardrails still apply only to the first agent in the chain; output guardrails only to the final agent. Use tool guardrails when you need checks around every function-tool call inside the workflow.
+</Note>

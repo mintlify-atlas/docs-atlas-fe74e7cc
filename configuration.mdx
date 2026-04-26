@@ -1,0 +1,217 @@
+---
+title: "Configuration: API keys, clients, and tracing defaults"
+description: "Set SDK-wide defaults for your OpenAI API key, client, model API shape, Responses transport, tracing, and debug logging at application startup."
+---
+
+This page covers the global defaults you typically set once during application startup. These settings apply to all agents and runs in your process unless overridden at the run level.
+
+<Note>
+  For per-agent and per-run configuration, see [Agents](/concepts/agents) and [Running agents](/concepts/running-agents). For tracing-specific controls beyond what is covered here, see the [Tracing guide](/advanced/tracing).
+</Note>
+
+## API keys and clients
+
+### Environment variables
+
+The SDK reads your credentials from environment variables by default. Set these before your process starts.
+
+<ParamField path="OPENAI_API_KEY" type="string" required>
+  API key used for both LLM requests and tracing. The SDK resolves this lazily on first model call.
+</ParamField>
+
+<ParamField path="OPENAI_BASE_URL" type="string">
+  Override the OpenAI API base URL. Use this to point the default provider at an OpenAI-compatible endpoint.
+</ParamField>
+
+```bash
+export OPENAI_API_KEY="sk-..."
+export OPENAI_BASE_URL="https://your-openai-compatible-endpoint.example/v1"
+```
+
+### `set_default_openai_key()`
+
+If you cannot set `OPENAI_API_KEY` before your app starts, call this function at startup instead.
+
+```python
+from agents import set_default_openai_key
+
+set_default_openai_key("sk-...")
+```
+
+<ParamField path="key" type="string" required>
+  The OpenAI API key to use for LLM requests.
+</ParamField>
+
+<ParamField path="use_for_tracing" type="boolean" default="True">
+  When `True` (the default), the same key is also used to export traces to OpenAI. Pass `False` if your model traffic and tracing should use different keys, then configure tracing separately with `set_tracing_export_api_key()`.
+</ParamField>
+
+### `set_default_openai_client()`
+
+Supply a fully configured `AsyncOpenAI` instance to replace the SDK's default client. Use this when you need a custom `base_url`, custom headers, or a specific `api_key` not set in the environment.
+
+```python
+from openai import AsyncOpenAI
+from agents import set_default_openai_client
+
+custom_client = AsyncOpenAI(base_url="...", api_key="...")
+set_default_openai_client(custom_client)
+```
+
+<ParamField path="client" type="AsyncOpenAI" required>
+  The `AsyncOpenAI` instance to use for all LLM requests.
+</ParamField>
+
+<ParamField path="use_for_tracing" type="boolean" default="True">
+  When `True` (the default), the API key from this client is also used to export traces. Pass `False` to decouple model traffic from tracing.
+</ParamField>
+
+To use separate credentials for model requests and tracing, set `use_for_tracing=False` on the client and call `set_tracing_export_api_key()` separately:
+
+```python
+from openai import AsyncOpenAI
+from agents import set_default_openai_client, set_tracing_export_api_key
+
+custom_client = AsyncOpenAI(
+    base_url="https://your-openai-compatible-endpoint.example/v1",
+    api_key="provider-key",
+)
+set_default_openai_client(custom_client, use_for_tracing=False)
+set_tracing_export_api_key("sk-tracing")
+```
+
+## Model API
+
+### `set_default_openai_api()`
+
+By default, the SDK uses the OpenAI **Responses API**. Call this function to switch to the **Chat Completions API** instead.
+
+```python
+from agents import set_default_openai_api
+
+set_default_openai_api("chat_completions")
+```
+
+<ParamField path="api" type="string" required>
+  The API to use for OpenAI LLM requests. Accepted values: `"responses"` (default) or `"chat_completions"`.
+</ParamField>
+
+### `set_default_openai_responses_transport()`
+
+Controls the transport used for Responses API requests. Defaults to `"http"`. Switch to `"websocket"` for lower-latency connections when using the OpenAI provider with a Responses model.
+
+```python
+from agents import set_default_openai_responses_transport
+
+set_default_openai_responses_transport("websocket")
+```
+
+<ParamField path="transport" type="string" required>
+  Transport to use. Accepted values: `"http"` (default) or `"websocket"`.
+</ParamField>
+
+When websocket transport is enabled, the SDK also reads `OPENAI_WEBSOCKET_BASE_URL` for the websocket `/responses` endpoint:
+
+```bash
+export OPENAI_WEBSOCKET_BASE_URL="wss://your-openai-compatible-endpoint.example/v1"
+```
+
+## Tracing
+
+Tracing is enabled by default and uses the same API key as your model requests. The SDK exports traces to OpenAI so you can inspect them in the [Trace viewer](https://platform.openai.com/traces).
+
+### Tracing API key
+
+To use a different key for tracing than for model requests, call `set_tracing_export_api_key()`:
+
+```python
+from agents import set_tracing_export_api_key
+
+set_tracing_export_api_key("sk-...")
+```
+
+### Disable tracing
+
+```python
+from agents import set_tracing_disabled
+
+set_tracing_disabled(True)
+```
+
+### Exclude sensitive data from traces
+
+By default, the SDK does not include LLM inputs/outputs or tool inputs/outputs in trace payloads. If you have enabled verbose tracing and want to exclude sensitive data for a specific run, set `trace_include_sensitive_data=False` on `RunConfig`:
+
+```python
+from agents import Runner, RunConfig
+
+await Runner.run(
+    agent,
+    input="Hello",
+    run_config=RunConfig(trace_include_sensitive_data=False),
+)
+```
+
+You can also set this globally with an environment variable:
+
+```bash
+export OPENAI_AGENTS_TRACE_INCLUDE_SENSITIVE_DATA=0
+```
+
+### Attribute traces to an organization or project
+
+```bash
+export OPENAI_ORG_ID="org_..."
+export OPENAI_PROJECT_ID="proj_..."
+```
+
+## Debug logging
+
+The SDK defines two Python loggers — `openai.agents` and `openai.agents.tracing` — and does not attach any handlers by default. Logs follow your application's existing Python logging configuration.
+
+### `enable_verbose_stdout_logging()`
+
+Enable `DEBUG`-level logging to stdout in one call. Useful during development.
+
+```python
+from agents import enable_verbose_stdout_logging
+
+enable_verbose_stdout_logging()
+```
+
+### Custom log configuration
+
+For more control, configure the logger directly using Python's standard `logging` module:
+
+```python
+import logging
+
+logger = logging.getLogger("openai.agents")  # or "openai.agents.tracing"
+
+logger.setLevel(logging.DEBUG)   # show all logs
+logger.setLevel(logging.INFO)    # show info and above
+logger.setLevel(logging.WARNING) # show warnings and errors only
+
+logger.addHandler(logging.StreamHandler())
+```
+
+### Sensitive data in logs
+
+By default, the SDK does not log LLM inputs/outputs or tool inputs/outputs. These protections are controlled by the following environment variables:
+
+<ParamField path="OPENAI_AGENTS_DONT_LOG_MODEL_DATA" type="string" default="1">
+  Set to `0` to include model inputs and outputs in log output. Useful for debugging; avoid in production.
+</ParamField>
+
+<ParamField path="OPENAI_AGENTS_DONT_LOG_TOOL_DATA" type="string" default="1">
+  Set to `0` to include tool inputs and outputs in log output. Useful for debugging; avoid in production.
+</ParamField>
+
+```bash
+export OPENAI_AGENTS_DONT_LOG_MODEL_DATA=0
+export OPENAI_AGENTS_DONT_LOG_TOOL_DATA=0
+```
+
+<Warning>
+  Setting these variables to `0` may expose sensitive user data in your logs. Only enable them temporarily for local debugging.
+</Warning>

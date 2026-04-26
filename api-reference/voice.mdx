@@ -1,0 +1,402 @@
+---
+title: "Voice: pipeline, workflow, STT/TTS models, and events"
+description: "Reference for VoicePipeline, VoiceWorkflowBase, SingleAgentVoiceWorkflow, STT and TTS model interfaces, VoicePipelineConfig, and voice stream event types."
+---
+
+The voice pipeline provides a turn-based speech interface: audio input is transcribed to text, the text is processed by an agent workflow, and the response text is synthesized back to audio. The pipeline supports both single-turn and multi-turn streamed sessions.
+
+<Note>
+  The voice pipeline requires `numpy` and `sounddevice`. Install with `pip install openai-agents[voice]`.
+</Note>
+
+---
+
+## `VoicePipeline`
+
+```python
+from agents.voice import VoicePipeline
+```
+
+Orchestrates the STT → workflow → TTS pipeline.
+
+### Constructor
+
+<ParamField path="workflow" type="VoiceWorkflowBase" required>
+  The workflow that processes transcribed text and yields response text. See `VoiceWorkflowBase` below.
+</ParamField>
+
+<ParamField path="stt_model" type="STTModel | str | None">
+  Speech-to-text model. Pass a model name string or an `STTModel` instance. Defaults to OpenAI Whisper via `VoicePipelineConfig.model_provider`.
+</ParamField>
+
+<ParamField path="tts_model" type="TTSModel | str | None">
+  Text-to-speech model. Pass a model name string or a `TTSModel` instance. Defaults to OpenAI TTS via `VoicePipelineConfig.model_provider`.
+</ParamField>
+
+<ParamField path="config" type="VoicePipelineConfig | None">
+  Pipeline configuration. See `VoicePipelineConfig` below.
+</ParamField>
+
+### Methods
+
+<ResponseField name="run" type="async method">
+  ```python
+  async def run(
+      self, audio_input: AudioInput | StreamedAudioInput
+  ) -> StreamedAudioResult
+  ```
+  Run the pipeline. Pass an `AudioInput` for single-turn processing or a `StreamedAudioInput` for multi-turn streaming.
+
+  Returns a `StreamedAudioResult` that you can iterate to receive `VoiceStreamEvent` objects.
+</ResponseField>
+
+### Example
+
+```python
+from agents import Agent
+from agents.voice import VoicePipeline, SingleAgentVoiceWorkflow, AudioInput
+
+agent = Agent(name="voice_bot", model="gpt-4.1")
+workflow = SingleAgentVoiceWorkflow(agent)
+pipeline = VoicePipeline(workflow=workflow)
+
+# Single-turn: provide pre-recorded audio
+with open("question.pcm", "rb") as f:
+    audio_bytes = f.read()
+
+audio = AudioInput(buffer=audio_bytes)
+result = await pipeline.run(audio)
+
+async for event in result.stream():
+    if event.type == "voice_stream_event_audio":
+        play_pcm_audio(event.data)
+```
+
+---
+
+## `VoiceWorkflowBase`
+
+```python
+from agents.voice import VoiceWorkflowBase
+```
+
+Abstract base class for voice workflows. Implement `run()` to process a transcription and yield text responses.
+
+```python
+class VoiceWorkflowBase(abc.ABC):
+    @abc.abstractmethod
+    def run(self, transcription: str) -> AsyncIterator[str]: ...
+
+    async def on_start(self) -> AsyncIterator[str]: ...
+```
+
+### Methods
+
+<ResponseField name="run" type="async generator method (abstract)">
+  ```python
+  def run(self, transcription: str) -> AsyncIterator[str]
+  ```
+  Called with the transcribed user speech. Yield text strings that will be converted to audio by the TTS model. You can yield partial sentences — the pipeline buffers and streams them.
+</ResponseField>
+
+<ResponseField name="on_start" type="async generator method">
+  ```python
+  async def on_start(self) -> AsyncIterator[str]
+  ```
+  Optional. Called before the first user input in a multi-turn session. Yield greeting or instruction text to be spoken to the user. The default implementation does nothing.
+</ResponseField>
+
+### `SingleAgentVoiceWorkflow`
+
+A ready-to-use workflow for a single agent. Manages conversation history automatically.
+
+```python
+from agents.voice import SingleAgentVoiceWorkflow
+
+class SingleAgentVoiceWorkflow(VoiceWorkflowBase):
+    def __init__(
+        self,
+        agent: Agent[Any],
+        callbacks: SingleAgentWorkflowCallbacks | None = None,
+    ): ...
+```
+
+<ParamField path="agent" type="Agent[Any]" required>
+  The agent to run on each transcription.
+</ParamField>
+
+<ParamField path="callbacks" type="SingleAgentWorkflowCallbacks | None">
+  Optional callbacks. Implement `on_run(workflow, transcription)` to hook into each turn.
+</ParamField>
+
+### `VoiceWorkflowHelper`
+
+```python
+from agents.voice import VoiceWorkflowHelper
+
+async for chunk in VoiceWorkflowHelper.stream_text_from(result):
+    yield chunk
+```
+
+`VoiceWorkflowHelper.stream_text_from(result: RunResultStreaming)` yields text deltas from a `RunResultStreaming` stream. Use this in custom `VoiceWorkflowBase.run()` implementations.
+
+---
+
+## STT model interface
+
+### `STTModel`
+
+```python
+from agents.voice import STTModel
+```
+
+Abstract base class for speech-to-text models.
+
+<ResponseField name="model_name" type="str (property)">
+  The name of the STT model.
+</ResponseField>
+
+<ResponseField name="transcribe" type="async method (abstract)">
+  ```python
+  async def transcribe(
+      self,
+      input: AudioInput,
+      settings: STTModelSettings,
+      trace_include_sensitive_data: bool,
+      trace_include_sensitive_audio_data: bool,
+  ) -> str
+  ```
+  Transcribe a single audio buffer to text.
+</ResponseField>
+
+<ResponseField name="create_session" type="async method (abstract)">
+  ```python
+  async def create_session(
+      self,
+      input: StreamedAudioInput,
+      settings: STTModelSettings,
+      trace_include_sensitive_data: bool,
+      trace_include_sensitive_audio_data: bool,
+  ) -> StreamedTranscriptionSession
+  ```
+  Create a streaming transcription session for multi-turn use.
+</ResponseField>
+
+### `STTModelSettings`
+
+```python
+@dataclass
+class STTModelSettings:
+    prompt: str | None = None
+    language: str | None = None
+    temperature: float | None = None
+    turn_detection: dict[str, Any] | None = None
+```
+
+<ResponseField name="prompt" type="str | None">
+  Optional instructions to guide transcription.
+</ResponseField>
+
+<ResponseField name="language" type="str | None">
+  BCP-47 language code for the audio (for example, `"en"`).
+</ResponseField>
+
+<ResponseField name="temperature" type="float | None">
+  Sampling temperature for the STT model.
+</ResponseField>
+
+<ResponseField name="turn_detection" type="dict[str, Any] | None">
+  Turn detection configuration for streamed audio sessions.
+</ResponseField>
+
+---
+
+## TTS model interface
+
+### `TTSModel`
+
+```python
+from agents.voice import TTSModel
+```
+
+Abstract base class for text-to-speech models.
+
+<ResponseField name="model_name" type="str (property)">
+  The name of the TTS model.
+</ResponseField>
+
+<ResponseField name="run" type="async generator method (abstract)">
+  ```python
+  def run(self, text: str, settings: TTSModelSettings) -> AsyncIterator[bytes]
+  ```
+  Convert text to a stream of PCM audio bytes.
+</ResponseField>
+
+### `TTSModelSettings`
+
+```python
+@dataclass
+class TTSModelSettings:
+    voice: TTSVoice | None = None
+    buffer_size: int = 120
+    dtype: npt.DTypeLike = np.int16
+    transform_data: Callable | None = None
+    instructions: str = "..."
+    text_splitter: Callable[[str], tuple[str, str]] = ...
+    speed: float | None = None
+```
+
+<ResponseField name="voice" type='TTSVoice | None'>
+  Voice identifier. `TTSVoice` is `Literal["alloy", "ash", "coral", "echo", "fable", "onyx", "nova", "sage", "shimmer"]`.
+</ResponseField>
+
+<ResponseField name="buffer_size" type="int" default="120">
+  Minimum chunk size (in characters) before streaming audio output.
+</ResponseField>
+
+<ResponseField name="speed" type="float | None">
+  Playback speed between 0.25 and 4.0.
+</ResponseField>
+
+<ResponseField name="transform_data" type="Callable | None">
+  Optional function to transform the numpy audio array before yielding.
+</ResponseField>
+
+<ResponseField name="text_splitter" type="Callable">
+  Function that splits text into `(ready_chunk, remainder)`. Defaults to a sentence-based splitter.
+</ResponseField>
+
+---
+
+## `VoiceModelProvider`
+
+```python
+from agents.voice import VoiceModelProvider
+```
+
+Abstract base class for providers that supply STT and TTS models by name.
+
+```python
+class VoiceModelProvider(abc.ABC):
+    def get_stt_model(self, model_name: str | None) -> STTModel: ...
+    def get_tts_model(self, model_name: str | None) -> TTSModel: ...
+```
+
+The default provider is `OpenAIVoiceModelProvider`.
+
+---
+
+## `VoicePipelineConfig`
+
+```python
+from agents.voice import VoicePipelineConfig
+```
+
+```python
+@dataclass
+class VoicePipelineConfig:
+    model_provider: VoiceModelProvider = field(default_factory=OpenAIVoiceModelProvider)
+    tracing_disabled: bool = False
+    tracing: TracingConfig | None = None
+    trace_include_sensitive_data: bool = True
+    trace_include_sensitive_audio_data: bool = True
+    workflow_name: str = "Voice Agent"
+    group_id: str = field(default_factory=gen_group_id)
+    trace_metadata: dict[str, Any] | None = None
+    stt_settings: STTModelSettings = field(default_factory=STTModelSettings)
+    tts_settings: TTSModelSettings = field(default_factory=TTSModelSettings)
+```
+
+<ResponseField name="model_provider" type="VoiceModelProvider">
+  Provider for STT and TTS models. Defaults to `OpenAIVoiceModelProvider`.
+</ResponseField>
+
+<ResponseField name="tracing_disabled" type="bool" default="False">
+  Disable tracing for this pipeline.
+</ResponseField>
+
+<ResponseField name="trace_include_sensitive_data" type="bool" default="True">
+  Whether to include transcription text in traces.
+</ResponseField>
+
+<ResponseField name="trace_include_sensitive_audio_data" type="bool" default="True">
+  Whether to include raw audio data in traces.
+</ResponseField>
+
+<ResponseField name="workflow_name" type="str" default='"Voice Agent"'>
+  Workflow name used for tracing.
+</ResponseField>
+
+<ResponseField name="group_id" type="str">
+  Grouping identifier to link traces from the same conversation. Auto-generated if not provided.
+</ResponseField>
+
+<ResponseField name="stt_settings" type="STTModelSettings">
+  Default settings applied to the STT model.
+</ResponseField>
+
+<ResponseField name="tts_settings" type="TTSModelSettings">
+  Default settings applied to the TTS model.
+</ResponseField>
+
+---
+
+## Voice stream events
+
+`StreamedAudioResult.stream()` yields `VoiceStreamEvent` objects.
+
+```python
+VoiceStreamEvent = VoiceStreamEventAudio | VoiceStreamEventLifecycle | VoiceStreamEventError
+```
+
+### `VoiceStreamEventAudio`
+
+```python
+@dataclass
+class VoiceStreamEventAudio:
+    data: npt.NDArray[np.int16 | np.float32] | None
+    type: Literal["voice_stream_event_audio"] = "voice_stream_event_audio"
+```
+
+A chunk of PCM audio data. `data` is `None` when the chunk has no audio content.
+
+### `VoiceStreamEventLifecycle`
+
+```python
+@dataclass
+class VoiceStreamEventLifecycle:
+    event: Literal["turn_started", "turn_ended", "session_ended"]
+    type: Literal["voice_stream_event_lifecycle"] = "voice_stream_event_lifecycle"
+```
+
+Lifecycle notifications:
+- `"turn_started"` — a new input turn has begun
+- `"turn_ended"` — the current turn's response is complete
+- `"session_ended"` — the entire pipeline session has finished
+
+### `VoiceStreamEventError`
+
+```python
+@dataclass
+class VoiceStreamEventError:
+    error: Exception
+    type: Literal["voice_stream_event_error"] = "voice_stream_event_error"
+```
+
+An error that occurred during the pipeline run.
+
+---
+
+## Audio input types
+
+```python
+from agents.voice import AudioInput, StreamedAudioInput
+```
+
+<ResponseField name="AudioInput" type="class">
+  A static audio buffer. Construct with `AudioInput(buffer=bytes_or_array)`. Used for single-turn processing.
+</ResponseField>
+
+<ResponseField name="StreamedAudioInput" type="class">
+  A dynamic audio stream. Call `await input.add_audio(chunk)` to append chunks. Used for multi-turn sessions. Signal end of input by closing the stream.
+</ResponseField>

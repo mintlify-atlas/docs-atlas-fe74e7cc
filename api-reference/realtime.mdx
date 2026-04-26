@@ -1,0 +1,350 @@
+---
+title: "Realtime: agents, runner, session, and events"
+description: "Reference for RealtimeAgent, RealtimeRunner, and RealtimeSession — classes for building low-latency voice and text agents over a persistent WebSocket."
+---
+
+The realtime API enables voice and streaming text interactions with low-latency bidirectional communication. `RealtimeRunner` wraps `RealtimeAgent` instances and manages a persistent WebSocket connection to the model. `RealtimeSession` streams events and accepts audio or text input.
+
+---
+
+## `RealtimeAgent`
+
+```python
+from agents.realtime import RealtimeAgent
+```
+
+A specialized agent for use within a `RealtimeSession`. It shares most fields with `Agent`, but does not support `model`, `model_settings`, `output_type`, or `tool_use_behavior`, since these are managed by the session.
+
+```python
+@dataclass
+class RealtimeAgent(AgentBase, Generic[TContext]):
+    instructions: str | Callable | None = None
+    prompt: Prompt | None = None
+    handoffs: list[RealtimeAgent | Handoff] = field(default_factory=list)
+    output_guardrails: list[OutputGuardrail] = field(default_factory=list)
+    hooks: RealtimeAgentHooks | None = None
+```
+
+### Fields
+
+<ResponseField name="instructions" type="str | Callable | None">
+  System prompt. Can be a static string or a callable that returns a string given `(RunContextWrapper, RealtimeAgent)`. Async callables are supported.
+</ResponseField>
+
+<ResponseField name="prompt" type="Prompt | None">
+  A `Prompt` object for dynamic configuration outside your code. OpenAI models only.
+</ResponseField>
+
+<ResponseField name="handoffs" type="list[RealtimeAgent | Handoff]">
+  Agents or `Handoff` objects this agent can delegate to. Use `realtime_handoff()` to create typed handoffs between `RealtimeAgent` instances.
+</ResponseField>
+
+<ResponseField name="output_guardrails" type="list[OutputGuardrail]">
+  Guardrails that run on the agent's transcript output during streaming. Triggered guardrails interrupt the model.
+</ResponseField>
+
+<ResponseField name="hooks" type="RealtimeAgentHooks | None">
+  Lifecycle callbacks for this agent. `RealtimeAgentHooks` is a type alias for `AgentHooksBase[TContext, RealtimeAgent[TContext]]`.
+</ResponseField>
+
+### Methods
+
+<ResponseField name="clone" type="method">
+  ```python
+  def clone(self, **kwargs) -> RealtimeAgent
+  ```
+  Create a copy of the agent with specific fields overridden.
+</ResponseField>
+
+---
+
+## `RealtimeRunner`
+
+```python
+from agents.realtime import RealtimeRunner
+```
+
+The entry point for starting a realtime session. Equivalent to `Runner` for standard agents.
+
+### Constructor
+
+<ParamField path="starting_agent" type="RealtimeAgent" required>
+  The agent to start the session with.
+</ParamField>
+
+<ParamField path="model" type="RealtimeModel | None">
+  The realtime model implementation to use. Defaults to `OpenAIRealtimeWebSocketModel`.
+</ParamField>
+
+<ParamField path="config" type="RealtimeRunConfig | None">
+  Runtime configuration including guardrails, model settings, and tracing options.
+</ParamField>
+
+### Methods
+
+<ResponseField name="run" type="async method">
+  ```python
+  async def run(
+      self,
+      *,
+      context: TContext | None = None,
+      model_config: RealtimeModelConfig | None = None,
+  ) -> RealtimeSession
+  ```
+  Create and return a `RealtimeSession`. Use the session as an async context manager to connect to the model.
+</ResponseField>
+
+### Example
+
+```python
+from agents.realtime import RealtimeAgent, RealtimeRunner
+
+agent = RealtimeAgent(
+    name="voice_assistant",
+    instructions="You are a helpful voice assistant.",
+)
+
+runner = RealtimeRunner(agent)
+
+async with await runner.run() as session:
+    await session.send_message("Hello!")
+    async for event in session:
+        if event.type == "audio":
+            play_audio(event.audio.data)
+```
+
+---
+
+## `RealtimeSession`
+
+```python
+from agents.realtime import RealtimeSession
+```
+
+Manages the active connection to the realtime model. Implements the async context manager protocol and async iterator protocol for event streaming.
+
+### Constructor
+
+<ParamField path="model" type="RealtimeModel" required>
+  The realtime model to connect to.
+</ParamField>
+
+<ParamField path="agent" type="RealtimeAgent" required>
+  The starting agent.
+</ParamField>
+
+<ParamField path="context" type="TContext | None">
+  User context object passed to tools and hooks.
+</ParamField>
+
+<ParamField path="model_config" type="RealtimeModelConfig | None">
+  Per-session model configuration overrides.
+</ParamField>
+
+<ParamField path="run_config" type="RealtimeRunConfig | None">
+  Runtime configuration for guardrails and tracing.
+</ParamField>
+
+### Methods
+
+<ResponseField name="send_message" type="async method">
+  ```python
+  async def send_message(self, message: RealtimeUserInput) -> None
+  ```
+  Send a text message or structured message to the model. `RealtimeUserInput` is `str | RealtimeUserInputMessage`.
+</ResponseField>
+
+<ResponseField name="send_audio" type="async method">
+  ```python
+  async def send_audio(self, audio: bytes, *, commit: bool = False) -> None
+  ```
+  Send a raw PCM audio chunk to the model. Set `commit=True` to signal end of input.
+</ResponseField>
+
+<ResponseField name="interrupt" type="async method">
+  ```python
+  async def interrupt(self) -> None
+  ```
+  Interrupt the model's current response.
+</ResponseField>
+
+<ResponseField name="update_agent" type="async method">
+  ```python
+  async def update_agent(self, agent: RealtimeAgent) -> None
+  ```
+  Switch the active agent and update the model session settings accordingly.
+</ResponseField>
+
+<ResponseField name="approve_tool_call" type="async method">
+  ```python
+  async def approve_tool_call(self, call_id: str, *, always: bool = False) -> None
+  ```
+  Approve a pending tool call and resume execution. Set `always=True` to approve all future calls from this tool.
+</ResponseField>
+
+<ResponseField name="reject_tool_call" type="async method">
+  ```python
+  async def reject_tool_call(
+      self,
+      call_id: str,
+      *,
+      always: bool = False,
+      rejection_message: str | None = None,
+  ) -> None
+  ```
+  Reject a pending tool call and notify the model.
+</ResponseField>
+
+<ResponseField name="close" type="async method">
+  ```python
+  async def close(self) -> None
+  ```
+  Close the session and release all resources.
+</ResponseField>
+
+<ResponseField name="model" type="property">
+  Access the underlying `RealtimeModel` for direct interaction or adding listeners.
+</ResponseField>
+
+---
+
+## Configuration
+
+### `RealtimeRunConfig`
+
+```python
+from agents.realtime import RealtimeRunConfig
+```
+
+A `TypedDict` for run-level configuration.
+
+<ParamField path="model_settings" type="RealtimeSessionModelSettings">
+  Default model settings applied to all sessions in this run.
+</ParamField>
+
+<ParamField path="output_guardrails" type="list[OutputGuardrail]">
+  Additional output guardrails applied across all agents in the session.
+</ParamField>
+
+<ParamField path="guardrails_settings" type="RealtimeGuardrailsSettings">
+  Settings for guardrail execution, including `debounce_text_length`.
+</ParamField>
+
+<ParamField path="tracing_disabled" type="bool">
+  Disable tracing for this run.
+</ParamField>
+
+<ParamField path="async_tool_calls" type="bool">
+  Run function tool calls asynchronously to avoid blocking the realtime transport. Defaults to `True`.
+</ParamField>
+
+### `RealtimeSessionModelSettings`
+
+A `TypedDict` for per-session model configuration:
+
+| Field | Type | Description |
+|-------|------|-------------|
+| `model_name` | `RealtimeModelName \| str` | Model identifier, e.g. `"gpt-realtime-1.5"` |
+| `instructions` | `str` | System prompt |
+| `modalities` | `list[Literal["text", "audio"]]` | Enabled modalities |
+| `voice` | `str` | Voice for audio output |
+| `input_audio_format` | `RealtimeAudioFormat` | Format for input audio |
+| `output_audio_format` | `RealtimeAudioFormat` | Format for output audio |
+| `input_audio_transcription` | `RealtimeInputAudioTranscriptionConfig` | Transcription settings |
+| `turn_detection` | `RealtimeTurnDetectionConfig` | VAD configuration |
+| `tool_choice` | `ToolChoice` | Tool selection mode |
+| `tracing` | `RealtimeModelTracingConfig \| None` | Tracing configuration |
+
+### `RealtimeTurnDetectionConfig`
+
+```python
+class RealtimeTurnDetectionConfig(TypedDict):
+    type: "semantic_vad" | "server_vad"
+    create_response: bool
+    eagerness: "auto" | "low" | "medium" | "high"
+    interrupt_response: bool
+    prefix_padding_ms: int
+    silence_duration_ms: int
+    threshold: float
+    idle_timeout_ms: int
+```
+
+---
+
+## Session events
+
+`RealtimeSession` emits `RealtimeSessionEvent` objects when iterated.
+
+```python
+RealtimeSessionEvent = (
+    RealtimeAgentStartEvent
+    | RealtimeAgentEndEvent
+    | RealtimeHandoffEvent
+    | RealtimeToolStart
+    | RealtimeToolEnd
+    | RealtimeToolApprovalRequired
+    | RealtimeRawModelEvent
+    | RealtimeAudioEnd
+    | RealtimeAudio
+    | RealtimeAudioInterrupted
+    | RealtimeError
+    | RealtimeHistoryUpdated
+    | RealtimeHistoryAdded
+    | RealtimeGuardrailTripped
+    | RealtimeInputAudioTimeoutTriggered
+)
+```
+
+### Event types
+
+| Class | `type` literal | Description |
+|-------|---------------|-------------|
+| `RealtimeAgentStartEvent` | `"agent_start"` | A new agent turn has begun |
+| `RealtimeAgentEndEvent` | `"agent_end"` | The current agent turn has ended |
+| `RealtimeHandoffEvent` | `"handoff"` | Control transferred from one agent to another |
+| `RealtimeToolStart` | `"tool_start"` | A function tool call has started |
+| `RealtimeToolEnd` | `"tool_end"` | A function tool call has completed |
+| `RealtimeToolApprovalRequired` | `"tool_approval_required"` | A tool call needs human approval |
+| `RealtimeRawModelEvent` | `"raw_model_event"` | Raw event from the model layer |
+| `RealtimeAudio` | `"audio"` | New audio data to play |
+| `RealtimeAudioEnd` | `"audio_end"` | Audio generation has stopped |
+| `RealtimeAudioInterrupted` | `"audio_interrupted"` | Audio was interrupted |
+| `RealtimeError` | `"error"` | An error has occurred |
+| `RealtimeHistoryUpdated` | `"history_updated"` | Full conversation history updated |
+| `RealtimeHistoryAdded` | `"history_added"` | A new item was added to history |
+| `RealtimeGuardrailTripped` | `"guardrail_tripped"` | An output guardrail triggered |
+| `RealtimeInputAudioTimeoutTriggered` | `"input_audio_timeout_triggered"` | Inactivity timeout detected |
+
+All events include an `info: RealtimeEventInfo` field with `context: RunContextWrapper`.
+
+### `RealtimeAudio` fields
+
+<ResponseField name="audio" type="RealtimeModelAudioEvent">
+  The raw audio event from the model layer.
+</ResponseField>
+
+<ResponseField name="item_id" type="str">
+  ID of the conversation item containing this audio.
+</ResponseField>
+
+<ResponseField name="content_index" type="int">
+  Index within the item's content array.
+</ResponseField>
+
+### `RealtimeToolApprovalRequired` fields
+
+<ResponseField name="agent" type="RealtimeAgent">
+  The agent requesting approval.
+</ResponseField>
+
+<ResponseField name="tool" type="Tool">
+  The tool awaiting approval.
+</ResponseField>
+
+<ResponseField name="call_id" type="str">
+  Use this to call `session.approve_tool_call(call_id)` or `session.reject_tool_call(call_id)`.
+</ResponseField>
+
+<ResponseField name="arguments" type="str">
+  The raw JSON arguments string.
+</ResponseField>

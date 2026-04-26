@@ -1,0 +1,366 @@
+---
+title: "Handoffs — OpenAI Agents SDK delegation reference"
+description: "Reference for the handoff() function, Handoff class fields, HandoffInputData, HandoffInputFilter, HandoffHistoryMapper, and default_handoff_history_mapper."
+---
+
+Handoffs let one agent delegate to another. When an agent decides to hand off, the current conversation is passed to the target agent, which takes over execution. Handoffs are the primary mechanism for building multi-agent pipelines such as triage → specialist flows.
+
+```python
+from agents import Agent, handoff
+
+billing_agent = Agent(name="Billing", instructions="Handle billing questions.")
+triage_agent = Agent(
+    name="Triage",
+    instructions="Route customers to the right specialist.",
+    handoffs=[billing_agent],  # or: handoffs=[handoff(billing_agent)]
+)
+```
+
+You can pass `Agent` instances directly in the `handoffs` list for simple cases, or use the `handoff()` function for extra control.
+
+---
+
+## `handoff()` function
+
+```python
+def handoff(
+    agent: Agent[TContext],
+    tool_name_override: str | None = None,
+    tool_description_override: str | None = None,
+    on_handoff: OnHandoffWithInput[THandoffInput] | OnHandoffWithoutInput | None = None,
+    input_type: type[THandoffInput] | None = None,
+    input_filter: Callable[[HandoffInputData], HandoffInputData] | None = None,
+    nest_handoff_history: bool | None = None,
+    is_enabled: bool | Callable[[RunContextWrapper, Agent], bool | Awaitable[bool]] = True,
+) -> Handoff[TContext, Agent[TContext]]
+```
+
+Creates a `Handoff` object that can be placed in `Agent.handoffs`.
+
+<ParamField path="agent" type="Agent[TContext]" required>
+  The target agent to hand off to. The `handoff()` helper always routes to this specific agent; use `on_handoff` for side effects.
+</ParamField>
+
+<ParamField path="tool_name_override" type="str | None" default="None">
+  Override the name of the handoff tool exposed to the LLM. Defaults to `transfer_to_{agent_name}` (snake_case).
+</ParamField>
+
+<ParamField path="tool_description_override" type="str | None" default="None">
+  Override the tool description. Defaults to `"Handoff to the {agent_name} agent to handle the request. {agent.handoff_description}"`.
+</ParamField>
+
+<ParamField path="on_handoff" type="Callable | None" default="None">
+  Optional callback invoked when the handoff is triggered. Use for side effects (logging, state updates). Two signatures are supported:
+  - **With input** `(RunContextWrapper, input: THandoffInput) -> Any` — use with `input_type`.
+  - **Without input** `(RunContextWrapper) -> Any` — use when no structured payload is needed.
+</ParamField>
+
+<ParamField path="input_type" type="type[THandoffInput] | None" default="None">
+  If provided, the model must supply structured arguments matching this type when calling the handoff tool. The parsed value is passed to `on_handoff`. Must be used together with `on_handoff`. Does not replace the next agent's main input.
+</ParamField>
+
+<ParamField path="input_filter" type="Callable[[HandoffInputData], HandoffInputData] | None" default="None">
+  Filter the conversation history before passing it to the next agent. See `HandoffInputFilter` below.
+</ParamField>
+
+<ParamField path="nest_handoff_history" type="bool | None" default="None">
+  Override `RunConfig.nest_handoff_history` for this specific handoff. `None` falls back to the run-level setting.
+</ParamField>
+
+<ParamField path="is_enabled" type="bool | Callable" default="True">
+  Whether this handoff is visible to the LLM. A callable receives `(context, agent)` and returns a bool. Disabled handoffs are hidden at runtime.
+</ParamField>
+
+### Usage
+
+```python
+from agents import Agent, handoff
+from dataclasses import dataclass
+
+# Simple handoff
+billing = Agent(name="Billing", instructions="Handle billing.")
+handoff_obj = handoff(billing)
+
+# With callback (no payload)
+def log_handoff(ctx):
+    print(f"Handing off to billing, user={ctx.context.get('user_id')}")
+
+handoff_obj = handoff(billing, on_handoff=log_handoff)
+
+# With typed input payload
+@dataclass
+class HandoffReason:
+    reason: str
+    priority: str
+
+def on_billing_handoff(ctx, data: HandoffReason):
+    ctx.context["handoff_reason"] = data.reason
+
+handoff_obj = handoff(
+    billing,
+    on_handoff=on_billing_handoff,
+    input_type=HandoffReason,
+)
+```
+
+---
+
+## `Handoff` class
+
+`Handoff` is a dataclass representing a configured handoff. It is produced by `handoff()` and can be placed in `Agent.handoffs`.
+
+```python
+@dataclass
+class Handoff(Generic[TContext, TAgent]):
+    tool_name: str
+    tool_description: str
+    input_json_schema: dict[str, Any]
+    on_invoke_handoff: Callable[[RunContextWrapper, str], Awaitable[TAgent]]
+    agent_name: str
+    input_filter: HandoffInputFilter | None = None
+    nest_handoff_history: bool | None = None
+    strict_json_schema: bool = True
+    is_enabled: bool | Callable = True
+```
+
+<ResponseField name="tool_name" type="str" required>
+  The name of the tool the LLM calls to trigger this handoff.
+</ResponseField>
+
+<ResponseField name="tool_description" type="str" required>
+  Description of the handoff tool shown to the LLM.
+</ResponseField>
+
+<ResponseField name="input_json_schema" type="dict[str, Any]" required>
+  JSON schema for the tool call arguments. Empty `{}` when no `input_type` is provided.
+</ResponseField>
+
+<ResponseField name="on_invoke_handoff" type="Callable[[RunContextWrapper, str], Awaitable[TAgent]]" required>
+  The internal async function that resolves the target agent. Receives `(context, arguments_json_string)`.
+</ResponseField>
+
+<ResponseField name="agent_name" type="str" required>
+  The name of the target agent, used for tracing.
+</ResponseField>
+
+<ResponseField name="input_filter" type="HandoffInputFilter | None" default="None">
+  Optional filter for the conversation history passed to the next agent.
+</ResponseField>
+
+<ResponseField name="nest_handoff_history" type="bool | None" default="None">
+  Per-handoff override of the run-level `nest_handoff_history` flag.
+</ResponseField>
+
+<ResponseField name="strict_json_schema" type="bool" default="True">
+  Whether the input JSON schema is in strict mode.
+</ResponseField>
+
+<ResponseField name="is_enabled" type="bool | Callable" default="True">
+  Whether this handoff is available to the LLM.
+</ResponseField>
+
+### Class methods
+
+#### `Handoff.default_tool_name(agent) -> str`
+
+Returns the default tool name: `transfer_to_{agent_name}` in snake_case.
+
+#### `Handoff.default_tool_description(agent) -> str`
+
+Returns the default description: `"Handoff to the {agent_name} agent to handle the request. {agent.handoff_description or ''}"`.
+
+---
+
+## `HandoffInputData`
+
+A frozen dataclass passed to `input_filter` functions. Contains the full conversation state at the moment of handoff.
+
+```python
+@dataclass(frozen=True)
+class HandoffInputData:
+    input_history: str | tuple[TResponseInputItem, ...]
+    pre_handoff_items: tuple[RunItem, ...]
+    new_items: tuple[RunItem, ...]
+    run_context: RunContextWrapper[Any] | None = None
+    input_items: tuple[RunItem, ...] | None = None
+```
+
+<ResponseField name="input_history" type="str | tuple[TResponseInputItem, ...]" required>
+  The input history before `Runner.run()` was called.
+</ResponseField>
+
+<ResponseField name="pre_handoff_items" type="tuple[RunItem, ...]" required>
+  Items generated before the agent turn in which the handoff was invoked.
+</ResponseField>
+
+<ResponseField name="new_items" type="tuple[RunItem, ...]" required>
+  Items generated during the current turn, including the handoff call and its tool output.
+</ResponseField>
+
+<ResponseField name="run_context" type="RunContextWrapper[Any] | None" default="None">
+  The run context at handoff time. Optional for backward compatibility.
+</ResponseField>
+
+<ResponseField name="input_items" type="tuple[RunItem, ...] | None" default="None">
+  When set, these items replace `new_items` as the model input for the next agent. Useful for filtering duplicates from model input while preserving full history in `new_items` for session storage.
+</ResponseField>
+
+### `clone(**kwargs) -> HandoffInputData`
+
+Returns a copy of the handoff data with given fields replaced. Uses `dataclasses.replace`.
+
+```python
+def my_filter(data: HandoffInputData) -> HandoffInputData:
+    # Keep only the last user message
+    filtered = tuple(i for i in data.new_items if i.type == "message_output_item")
+    return data.clone(new_items=filtered)
+```
+
+---
+
+## `HandoffInputFilter`
+
+A type alias for the filter function:
+
+```python
+HandoffInputFilter = Callable[[HandoffInputData], HandoffInputData | Awaitable[HandoffInputData]]
+```
+
+The filter receives `HandoffInputData` and must return a (possibly modified) `HandoffInputData`. The next agent receives `input_items` as model input when it is set, otherwise `new_items`. Items in `new_items` are always preserved for session history.
+
+**Important:** In streaming mode, already-streamed items are not re-streamed after filtering. Server-managed conversations (`conversation_id`, `previous_response_id`, `auto_previous_response_id`) do not support handoff input filters.
+
+---
+
+## `HandoffHistoryMapper`
+
+A type alias for the history mapper function used with `nest_handoff_history`:
+
+```python
+HandoffHistoryMapper = Callable[[list[TResponseInputItem]], list[TResponseInputItem]]
+```
+
+Receives the full normalized transcript (history + pre-handoff + new items) and returns the list of items to pass to the next agent as its input history. Configure at the run level via `RunConfig.handoff_history_mapper`, or per-handoff (not directly—use `nest_handoff_history=True` in `RunConfig`).
+
+---
+
+## `default_handoff_history_mapper`
+
+```python
+def default_handoff_history_mapper(
+    transcript: list[TResponseInputItem],
+) -> list[TResponseInputItem]
+```
+
+The built-in history mapper. Collapses the entire transcript into a single assistant message with a `<CONVERSATION HISTORY>...</CONVERSATION HISTORY>` block.
+
+```python
+from agents.handoffs import default_handoff_history_mapper
+
+config = RunConfig(
+    nest_handoff_history=True,
+    handoff_history_mapper=default_handoff_history_mapper,  # this is the default
+)
+```
+
+To use custom wrapper markers, call:
+```python
+from agents.handoffs.history import set_conversation_history_wrappers
+
+set_conversation_history_wrappers(start="<HISTORY>", end="</HISTORY>")
+```
+
+---
+
+## Usage examples
+
+### Basic multi-agent triage
+
+```python
+import asyncio
+from agents import Agent, Runner, handoff
+
+tech_agent = Agent(name="Tech support", instructions="Fix technical problems.")
+billing_agent = Agent(name="Billing", instructions="Handle billing questions.")
+
+triage = Agent(
+    name="Triage",
+    instructions="Route the customer to the right team.",
+    handoffs=[
+        handoff(tech_agent, tool_description_override="Route to tech support for device issues."),
+        handoff(billing_agent, tool_description_override="Route to billing for payment issues."),
+    ],
+)
+
+async def main():
+    result = await Runner.run(triage, "My invoice is wrong.")
+    print(result.final_output)
+
+asyncio.run(main())
+```
+
+### Filtering conversation history on handoff
+
+```python
+from agents import handoff
+from agents.handoffs import HandoffInputData
+
+def strip_tool_calls(data: HandoffInputData) -> HandoffInputData:
+    """Remove tool call items from model input, keeping them in session history."""
+    filtered = tuple(
+        item for item in data.new_items
+        if item.type not in ("tool_call_item", "tool_call_output_item")
+    )
+    return data.clone(input_items=filtered)
+
+specialist = Agent(name="Specialist", instructions="Handle escalated issues.")
+handoff_obj = handoff(specialist, input_filter=strip_tool_calls)
+```
+
+### On-handoff callback with typed input
+
+```python
+from dataclasses import dataclass
+from agents import Agent, handoff, Runner
+import asyncio
+
+@dataclass
+class EscalationData:
+    reason: str
+    urgency: str
+
+escalation_log = []
+
+def record_escalation(ctx, data: EscalationData):
+    escalation_log.append({"reason": data.reason, "urgency": data.urgency})
+
+expert = Agent(name="Expert", instructions="Handle escalated issues with care.")
+
+triage = Agent(
+    name="Triage",
+    instructions="If an issue is urgent, escalate with a reason and urgency level.",
+    handoffs=[
+        handoff(
+            expert,
+            on_handoff=record_escalation,
+            input_type=EscalationData,
+        )
+    ],
+)
+
+async def main():
+    result = await Runner.run(triage, "My server is down and we're losing money!")
+    print(result.final_output)
+
+asyncio.run(main())
+```
+
+### Dynamic enable/disable
+
+```python
+handoff_obj = handoff(
+    premium_agent,
+    is_enabled=lambda ctx, agent: ctx.context.get("plan") == "premium",
+    tool_description_override="Route to premium support (premium users only).",
+)
+```

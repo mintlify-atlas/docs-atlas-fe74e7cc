@@ -1,0 +1,364 @@
+---
+title: "Sandbox: agents, manifests, entries, and clients"
+description: "Reference for SandboxAgent, Manifest, sandbox entry types, UnixLocalSandboxClient, DockerSandboxClient, capabilities, and SandboxRunConfig."
+---
+
+Sandbox agents run in isolated execution environments — locally on the host filesystem or inside Docker containers. The `SandboxAgent` extends `Agent` with manifest and capability configuration. The `Runner` provisions the sandbox, applies the manifest, and tears everything down when the run completes.
+
+<Note>
+  Sandbox support requires `pip install openai-agents[sandbox]`. Docker support additionally requires `pip install openai-agents[docker]` and a running Docker daemon.
+</Note>
+
+---
+
+## `SandboxAgent`
+
+```python
+from agents.sandbox import SandboxAgent
+```
+
+An `Agent` subclass with sandbox-specific configuration. Runtime details (sandbox client, live session) are provided through `RunConfig.sandbox`, not stored on the agent.
+
+```python
+@dataclass
+class SandboxAgent(Agent[TContext]):
+    default_manifest: Manifest | None = None
+    base_instructions: str | Callable | None = None
+    capabilities: Sequence[Capability] = field(default_factory=Capabilities.default)
+    run_as: User | str | None = None
+```
+
+### Fields
+
+<ResponseField name="default_manifest" type="Manifest | None">
+  Default sandbox manifest for new sessions. The manifest specifies the workspace root, file entries, environment variables, and user accounts.
+</ResponseField>
+
+<ResponseField name="base_instructions" type="str | Callable | None">
+  Override for the SDK sandbox base prompt. Most callers should use `instructions` instead. Accepts a string or an async callable `(RunContextWrapper, Agent) -> str | None`.
+</ResponseField>
+
+<ResponseField name="capabilities" type="Sequence[Capability]">
+  Capabilities that can mutate the manifest, add instructions, and expose tools. Defaults to `Capabilities.default()`.
+</ResponseField>
+
+<ResponseField name="run_as" type="User | str | None">
+  User identity used for model-facing sandbox operations such as shell commands, file reads, and patch application.
+</ResponseField>
+
+### Example
+
+```python
+from agents.sandbox import SandboxAgent, Manifest
+from agents.sandbox.entries import GitRepo
+
+agent = SandboxAgent(
+    name="code_reviewer",
+    model="gpt-4.1",
+    instructions="Review the code in /workspace/repo.",
+    default_manifest=Manifest(
+        root="/workspace",
+        entries={
+            "repo": GitRepo(repo="owner/my-repo", ref="main"),
+        },
+    ),
+)
+```
+
+---
+
+## `Manifest`
+
+```python
+from agents.sandbox import Manifest
+```
+
+Describes the initial state of the sandbox workspace: the root directory, file entries, environment variables, and user accounts.
+
+```python
+class Manifest(BaseModel):
+    version: Literal[1] = 1
+    root: str = "/workspace"
+    entries: dict[str | Path, BaseEntry] = {}
+    environment: Environment = ...
+    users: list[User] = []
+    groups: list[Group] = []
+    extra_path_grants: tuple[SandboxPathGrant, ...] = ()
+    remote_mount_command_allowlist: list[str] = [...]
+```
+
+<ResponseField name="root" type="str" default='"/workspace"'>
+  The workspace root directory inside the sandbox. All relative entry paths are resolved under this root.
+</ResponseField>
+
+<ResponseField name="entries" type="dict[str | Path, BaseEntry]">
+  Mapping of relative workspace paths to `BaseEntry` objects. Keys are relative paths; values describe how to provision the content. See [Entry types](#entry-types) below.
+</ResponseField>
+
+<ResponseField name="environment" type="Environment">
+  Environment variables to inject into the sandbox. Accepts plain strings, `EnvValue` instances, or `EnvEntry` instances.
+</ResponseField>
+
+<ResponseField name="users" type="list[User]">
+  User accounts to provision in the sandbox. Not supported for `UnixLocalSandboxClient` (would affect the host).
+</ResponseField>
+
+<ResponseField name="extra_path_grants" type="tuple[SandboxPathGrant, ...]">
+  Additional filesystem path grants for macOS `sandbox-exec` confinement (Unix local only).
+</ResponseField>
+
+### Methods
+
+<ResponseField name="describe" type="method">
+  ```python
+  def describe(self, depth: int | None = 1) -> str
+  ```
+  Return a human-readable tree representation of the workspace layout.
+</ResponseField>
+
+---
+
+## Entry types
+
+All entry types inherit from `BaseEntry` (a Pydantic model). Pass instances as values in `Manifest.entries`.
+
+### `GitRepo`
+
+Clone a Git repository into the workspace.
+
+```python
+from agents.sandbox.entries import GitRepo
+
+GitRepo(
+    repo="owner/repo",   # "owner/name" path for the host
+    ref="main",          # branch, tag, or commit SHA
+    host="github.com",   # optional, defaults to "github.com"
+    subpath=None,        # optional subdirectory to clone
+)
+```
+
+<ParamField path="repo" type="str" required>
+  Repository path in `"owner/name"` format (or a host-specific path).
+</ParamField>
+
+<ParamField path="ref" type="str" required>
+  Branch, tag, or commit SHA to check out.
+</ParamField>
+
+<ParamField path="host" type="str" default='"github.com"'>
+  Git hosting provider.
+</ParamField>
+
+<ParamField path="subpath" type="str | None">
+  Copy only this subdirectory of the repository.
+</ParamField>
+
+### `File`
+
+Embed file content directly in the manifest.
+
+```python
+from agents.sandbox.entries import File
+
+File(content=b"print('hello')")
+```
+
+<ParamField path="content" type="bytes" required>
+  File contents as bytes.
+</ParamField>
+
+### `LocalFile`
+
+Copy a file from the local host filesystem into the sandbox.
+
+```python
+from agents.sandbox.entries import LocalFile
+
+LocalFile(src=Path("scripts/setup.sh"))
+```
+
+<ParamField path="src" type="Path" required>
+  Path on the local host, relative to the working directory.
+</ParamField>
+
+### `LocalDir`
+
+Copy a directory from the local host filesystem into the sandbox.
+
+```python
+from agents.sandbox.entries import LocalDir
+
+LocalDir(src=Path("./src"))
+```
+
+<ParamField path="src" type="Path | None">
+  Source directory on the local host. If `None`, creates an empty directory.
+</ParamField>
+
+### `Dir`
+
+Create a directory (possibly with nested entries) in the workspace.
+
+```python
+from agents.sandbox.entries import Dir
+
+Dir(children={"data": LocalFile(src=Path("data.json"))})
+```
+
+<ParamField path="children" type="dict[str | Path, BaseEntry]">
+  Nested entries within this directory.
+</ParamField>
+
+---
+
+## `UnixLocalSandboxClient`
+
+```python
+from agents.sandbox.sandboxes.unix_local import UnixLocalSandboxClient
+```
+
+Runs commands on the local host filesystem. Creates a temporary workspace root. On macOS, uses `sandbox-exec` for filesystem confinement.
+
+<Note>
+  `UnixLocalSandboxClient` does not support `Manifest.users` or `Manifest.groups`, as provisioning would run on the host machine.
+</Note>
+
+```python
+from agents.sandbox.sandboxes.unix_local import UnixLocalSandboxClient
+
+client = UnixLocalSandboxClient()
+```
+
+Pass to `RunConfig`:
+
+```python
+from agents import RunConfig
+from agents.sandbox import SandboxRunConfig
+from agents.sandbox.sandboxes.unix_local import UnixLocalSandboxClient
+
+run_config = RunConfig(
+    sandbox=SandboxRunConfig(client=UnixLocalSandboxClient()),
+)
+result = await Runner.run(sandbox_agent, "List files", run_config=run_config)
+```
+
+---
+
+## `DockerSandboxClient`
+
+```python
+from agents.sandbox.sandboxes.docker import DockerSandboxClient, DockerSandboxClientOptions
+```
+
+Runs commands inside a Docker container. Requires `docker-py` and a running Docker daemon.
+
+```python
+from docker import DockerClient
+from agents.sandbox.sandboxes.docker import DockerSandboxClient, DockerSandboxClientOptions
+
+docker = DockerClient.from_env()
+client = DockerSandboxClient(docker_client=docker)
+```
+
+When using `DockerSandboxClient`, pass `DockerSandboxClientOptions` to `SandboxRunConfig`:
+
+```python
+from agents.sandbox import SandboxRunConfig
+from agents.sandbox.sandboxes.docker import DockerSandboxClient, DockerSandboxClientOptions
+
+options = DockerSandboxClientOptions(image="python:3.12-slim")
+run_config = RunConfig(
+    sandbox=SandboxRunConfig(client=client, options=options),
+)
+```
+
+### `DockerSandboxClientOptions`
+
+<ParamField path="image" type="str" required>
+  Docker image to use for the container.
+</ParamField>
+
+<ParamField path="exposed_ports" type="tuple[int, ...]" default="()">
+  Container ports to expose and map to random host ports.
+</ParamField>
+
+---
+
+## `SandboxRunConfig`
+
+```python
+from agents.sandbox import SandboxRunConfig
+```
+
+Passed to `RunConfig.sandbox` to configure sandbox execution.
+
+```python
+@dataclass
+class SandboxRunConfig:
+    client: BaseSandboxClient | None = None
+    options: BaseSandboxClientOptions | None = None
+    manifest: Manifest | None = None
+```
+
+<ResponseField name="client" type="BaseSandboxClient | None">
+  The sandbox client to use. Defaults to `UnixLocalSandboxClient` when `None`.
+</ResponseField>
+
+<ResponseField name="options" type="BaseSandboxClientOptions | None">
+  Client-specific options, such as `DockerSandboxClientOptions`.
+</ResponseField>
+
+<ResponseField name="manifest" type="Manifest | None">
+  Override the agent's `default_manifest`. If both are `None`, an empty manifest is used.
+</ResponseField>
+
+---
+
+## Capabilities
+
+Capabilities are composable behaviors that extend `SandboxAgent`. They can add tools, inject instructions, and mutate the manifest before the run.
+
+```python
+from agents.sandbox.capabilities import Capabilities
+
+# Get the default set of capabilities
+caps = Capabilities.default()
+```
+
+Set custom capabilities on `SandboxAgent.capabilities`. Capabilities are applied in order during sandbox initialization.
+
+---
+
+## Full example
+
+```python
+import asyncio
+from docker import DockerClient
+from agents import Runner, RunConfig
+from agents.sandbox import SandboxAgent, SandboxRunConfig, Manifest
+from agents.sandbox.entries import GitRepo
+from agents.sandbox.sandboxes.docker import DockerSandboxClient, DockerSandboxClientOptions
+
+agent = SandboxAgent(
+    name="reviewer",
+    model="gpt-4.1",
+    instructions="Review the Python code in /workspace/repo and suggest improvements.",
+    default_manifest=Manifest(
+        entries={"repo": GitRepo(repo="my-org/my-repo", ref="main")},
+    ),
+)
+
+docker_client = DockerClient.from_env()
+sandbox_client = DockerSandboxClient(docker_client=docker_client)
+options = DockerSandboxClientOptions(image="python:3.12-slim")
+
+result = await Runner.run(
+    agent,
+    "Please review the code.",
+    run_config=RunConfig(
+        sandbox=SandboxRunConfig(client=sandbox_client, options=options),
+    ),
+)
+
+print(result.final_output)
+```

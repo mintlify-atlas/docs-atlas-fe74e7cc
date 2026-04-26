@@ -1,0 +1,268 @@
+---
+title: "Sessions: persistent conversation history storage"
+description: "Reference for the Session protocol, SessionABC, SQLiteSession, OpenAIConversationsSession, SessionSettings, and community extension backends."
+---
+
+Sessions give agents persistent memory across runs without requiring you to manage conversation history manually. Pass a session to `Runner.run()` and the SDK automatically loads history before each run and saves new items when the run completes.
+
+---
+
+## `Session` protocol
+
+```python
+from agents.memory.session import Session
+```
+
+The `Session` protocol defines the interface all session implementations must satisfy. Third-party libraries should implement this protocol rather than subclassing `SessionABC`.
+
+```python
+@runtime_checkable
+class Session(Protocol):
+    session_id: str
+    session_settings: SessionSettings | None
+
+    async def get_items(self, limit: int | None = None) -> list[TResponseInputItem]: ...
+    async def add_items(self, items: list[TResponseInputItem]) -> None: ...
+    async def pop_item(self) -> TResponseInputItem | None: ...
+    async def clear_session(self) -> None: ...
+```
+
+### Methods
+
+<ResponseField name="get_items" type="async method">
+  ```python
+  async def get_items(self, limit: int | None = None) -> list[TResponseInputItem]
+  ```
+  Retrieve conversation history. When `limit` is set, returns the most recent `N` items in chronological order. When `None`, returns all items. Falls back to `session_settings.limit` if `limit` is not supplied.
+</ResponseField>
+
+<ResponseField name="add_items" type="async method">
+  ```python
+  async def add_items(self, items: list[TResponseInputItem]) -> None
+  ```
+  Append new items to the session history.
+</ResponseField>
+
+<ResponseField name="pop_item" type="async method">
+  ```python
+  async def pop_item(self) -> TResponseInputItem | None
+  ```
+  Remove and return the most recent item, or `None` if the session is empty.
+</ResponseField>
+
+<ResponseField name="clear_session" type="async method">
+  ```python
+  async def clear_session(self) -> None
+  ```
+  Delete all items for this session.
+</ResponseField>
+
+---
+
+## `SessionABC`
+
+```python
+from agents.memory.session import SessionABC
+```
+
+Abstract base class for session implementations. Provides the same interface as the `Session` protocol. Use this as the base class for your own session implementations.
+
+---
+
+## `SQLiteSession`
+
+```python
+from agents.memory import SQLiteSession
+```
+
+Stores conversation history in a SQLite database. Defaults to an in-memory database that does not persist between process restarts. For persistence, provide a file path.
+
+### Constructor
+
+<ParamField path="session_id" type="str" required>
+  Unique identifier for this conversation session.
+</ParamField>
+
+<ParamField path="db_path" type="str | Path" default='":memory:"'>
+  Path to the SQLite database file. Use `":memory:"` for an in-process ephemeral database or a file path for persistent storage.
+</ParamField>
+
+<ParamField path="sessions_table" type="str" default='"agent_sessions"'>
+  Name of the table that stores session metadata.
+</ParamField>
+
+<ParamField path="messages_table" type="str" default='"agent_messages"'>
+  Name of the table that stores message items.
+</ParamField>
+
+<ParamField path="session_settings" type="SessionSettings | None">
+  Default settings, including an optional item retrieval limit.
+</ParamField>
+
+### Methods
+
+In addition to the `Session` protocol methods, `SQLiteSession` exposes:
+
+<ResponseField name="close" type="method">
+  Close the database connection and release file locks.
+</ResponseField>
+
+### Example
+
+```python
+import asyncio
+from agents import Agent, Runner
+from agents.memory import SQLiteSession
+
+agent = Agent(name="assistant", model="gpt-4.1")
+session = SQLiteSession("user_42", db_path="./conversations.db")
+
+# First turn
+result = await Runner.run(agent, "My name is Alice.", session=session)
+
+# Second turn — history is loaded automatically
+result = await Runner.run(agent, "What is my name?", session=session)
+print(result.final_output)  # "Your name is Alice."
+```
+
+---
+
+## `OpenAIConversationsSession`
+
+```python
+from agents.memory import OpenAIConversationsSession
+```
+
+Stores conversation history using the OpenAI Conversations API. The session ID is a conversation ID managed server-side. The session is lazily initialized on first use.
+
+### Constructor
+
+<ParamField path="conversation_id" type="str | None">
+  An existing OpenAI conversation ID to resume. If `None`, a new conversation is created on the first API call.
+</ParamField>
+
+<ParamField path="openai_client" type="AsyncOpenAI | None">
+  An existing `AsyncOpenAI` client. Defaults to the SDK global client.
+</ParamField>
+
+<ParamField path="session_settings" type="SessionSettings | None">
+  Default settings, including an optional retrieval limit.
+</ParamField>
+
+### Properties
+
+<ResponseField name="session_id" type="str">
+  The OpenAI conversation ID. Raises `ValueError` if accessed before the session is initialized (before the first API call).
+</ResponseField>
+
+### Example
+
+```python
+from agents import Agent, Runner
+from agents.memory import OpenAIConversationsSession
+
+agent = Agent(name="assistant", model="gpt-4.1")
+session = OpenAIConversationsSession()
+
+result = await Runner.run(agent, "Hello!", session=session)
+print(session.session_id)  # "conv_abc123..." — now available after first call
+```
+
+---
+
+## `SessionSettings`
+
+```python
+from agents.memory import SessionSettings
+```
+
+Configuration for session operations.
+
+```python
+@pydantic.dataclasses.dataclass
+class SessionSettings:
+    limit: int | None = None
+```
+
+<ResponseField name="limit" type="int | None">
+  Default maximum number of items to retrieve. `None` retrieves all items.
+</ResponseField>
+
+### Methods
+
+<ResponseField name="resolve" type="method">
+  ```python
+  def resolve(self, override: SessionSettings | None) -> SessionSettings
+  ```
+  Produce a new `SessionSettings` by overlaying non-`None` values from `override`.
+</ResponseField>
+
+---
+
+## Using sessions with `Runner.run()`
+
+Pass any `Session` to `Runner.run()` or `Runner.run_streamed()`:
+
+```python
+from agents import Runner
+
+result = await Runner.run(agent, "Hello!", session=session)
+# History is prepended to input automatically.
+# New items are saved when the run completes.
+```
+
+The SDK loads existing items, prepends them to the input, runs the agent, then appends the new items. You do not need to call `get_items()` or `add_items()` yourself during a normal run.
+
+---
+
+## Community extension backends
+
+The following session backends are available as separate packages and implement the `Session` protocol.
+
+### Redis
+
+```python
+# pip install openai-agents-redis
+from agents_redis import RedisSession
+
+session = RedisSession(session_id="user_42", redis_url="redis://localhost:6379")
+```
+
+### MongoDB
+
+```python
+# pip install openai-agents-mongo
+from agents_mongo import MongoSession
+
+session = MongoSession(session_id="user_42", connection_string="mongodb://localhost:27017")
+```
+
+### SQLAlchemy
+
+```python
+# pip install openai-agents-sqlalchemy
+from agents_sqlalchemy import SQLAlchemySession
+
+session = SQLAlchemySession(session_id="user_42", db_url="postgresql+asyncpg://...")
+```
+
+### Dapr
+
+```python
+# pip install openai-agents-dapr
+from agents_dapr import DaprSession
+
+session = DaprSession(session_id="user_42", store_name="statestore")
+```
+
+### Encrypted session
+
+```python
+# pip install openai-agents-encrypted
+from agents_encrypted import EncryptedSession, SQLiteSession
+
+inner = SQLiteSession("user_42", db_path="./conversations.db")
+session = EncryptedSession(inner, encryption_key=b"...")
+```
+
+All community backends accept any `Session`-compatible implementation. Check each package's documentation for full configuration options.

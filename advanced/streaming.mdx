@@ -1,0 +1,218 @@
+---
+title: "Streaming agent runs with Runner.run_streamed()"
+description: "Subscribe to real-time token deltas, tool calls, and agent updates during a run using Runner.run_streamed() and the StreamEvent async iterator."
+---
+
+Streaming lets you subscribe to incremental updates as an agent run proceeds, rather than waiting for the entire run to complete. This is useful for showing progress indicators, streaming tokens to a UI as they arrive, and reacting to tool calls or agent handoffs as they happen.
+
+## Starting a streamed run
+
+Call `Runner.run_streamed()` instead of `Runner.run()` to get a `RunResultStreaming` object. Iterate over `result.stream_events()` to consume each event as it is emitted.
+
+```python
+import asyncio
+from agents import Agent, Runner
+
+async def main():
+    agent = Agent(
+        name="Joker",
+        instructions="You are a helpful assistant.",
+    )
+
+    result = Runner.run_streamed(agent, input="Please tell me 5 jokes.")
+    async for event in result.stream_events():
+        print(event)
+
+asyncio.run(main())
+```
+
+<Warning>
+Keep consuming `result.stream_events()` until the async iterator finishes. A streaming run is not complete until the iterator ends — post-processing such as session persistence, approval bookkeeping, and history compaction can continue after the last visible token arrives. When the loop exits, `result.is_complete` reflects the final run state.
+</Warning>
+
+## StreamEvent types
+
+The SDK emits three categories of streaming events:
+
+<Tabs>
+  <Tab title="RawResponsesStreamEvent">
+    Raw events passed directly from the LLM in OpenAI Responses API format. Each event has a `type` such as `response.created` or `response.output_text.delta` and a corresponding `data` payload. Use these when you need to stream response text token-by-token.
+
+    ```python
+    import asyncio
+    from openai.types.responses import ResponseTextDeltaEvent
+    from agents import Agent, Runner
+
+    async def main():
+        agent = Agent(
+            name="Joker",
+            instructions="You are a helpful assistant.",
+        )
+
+        result = Runner.run_streamed(agent, input="Please tell me 5 jokes.")
+        async for event in result.stream_events():
+            if event.type == "raw_response_event" and isinstance(event.data, ResponseTextDeltaEvent):
+                print(event.data.delta, end="", flush=True)
+
+    asyncio.run(main())
+    ```
+
+    `RawResponsesStreamEvent` has two fields:
+    - `data` — the raw `TResponseStreamEvent` from the LLM.
+    - `type` — always `"raw_response_event"`.
+  </Tab>
+
+  <Tab title="RunItemStreamEvent">
+    Higher-level events emitted when a complete item has been generated: a full message, a tool call, a tool output, a handoff, and so on. Use these for progress updates at a semantic level rather than per-token.
+
+    ```python
+    import asyncio
+    import random
+    from agents import Agent, ItemHelpers, Runner, function_tool
+
+    @function_tool
+    def how_many_jokes() -> int:
+        return random.randint(1, 10)
+
+    async def main():
+        agent = Agent(
+            name="Joker",
+            instructions="First call the `how_many_jokes` tool, then tell that many jokes.",
+            tools=[how_many_jokes],
+        )
+
+        result = Runner.run_streamed(agent, input="Hello")
+        print("=== Run starting ===")
+
+        async for event in result.stream_events():
+            if event.type == "raw_response_event":
+                continue
+            elif event.type == "run_item_stream_event":
+                if event.item.type == "tool_call_item":
+                    print("-- Tool was called")
+                elif event.item.type == "tool_call_output_item":
+                    print(f"-- Tool output: {event.item.output}")
+                elif event.item.type == "message_output_item":
+                    print(f"-- Message output:\n {ItemHelpers.text_message_output(event.item)}")
+
+        print("=== Run complete ===")
+
+    asyncio.run(main())
+    ```
+
+    `RunItemStreamEvent` has three fields:
+    - `name` — a semantic event name (see table below).
+    - `item` — the fully generated `RunItem`.
+    - `type` — always `"run_item_stream_event"`.
+  </Tab>
+
+  <Tab title="AgentUpdatedStreamEvent">
+    Emitted when the active agent changes, for example as the result of a handoff. `AgentUpdatedStreamEvent` has two fields:
+    - `new_agent` — the `Agent` that is now running.
+    - `type` — always `"agent_updated_stream_event"`.
+
+    ```python
+    async for event in result.stream_events():
+        if event.type == "agent_updated_stream_event":
+            print(f"Agent updated: {event.new_agent.name}")
+    ```
+  </Tab>
+</Tabs>
+
+## Run item event names
+
+`RunItemStreamEvent.name` uses a fixed set of semantic names:
+
+| Name | Emitted when |
+|---|---|
+| `message_output_created` | A complete assistant message has been generated. |
+| `handoff_requested` | The model has requested a handoff. |
+| `handoff_occured` | The handoff has taken effect (note: intentionally misspelled for backward compatibility). |
+| `tool_called` | A function tool was called. |
+| `tool_search_called` | A hosted tool-search request was issued. |
+| `tool_search_output_created` | The Responses API returned the loaded tool-search subset. |
+| `tool_output` | A tool returned its output. |
+| `reasoning_item_created` | A reasoning item was produced. |
+| `mcp_approval_requested` | An MCP tool call is pending approval. |
+| `mcp_approval_response` | An MCP approval decision was recorded. |
+| `mcp_list_tools` | The agent listed tools from an MCP server. |
+
+## Combining all event types
+
+The following example shows a complete pattern that handles all three event types:
+
+```python
+import asyncio
+import random
+from agents import Agent, ItemHelpers, Runner, function_tool
+
+@function_tool
+def how_many_jokes() -> int:
+    return random.randint(1, 10)
+
+async def main():
+    agent = Agent(
+        name="Joker",
+        instructions="First call the `how_many_jokes` tool, then tell that many jokes.",
+        tools=[how_many_jokes],
+    )
+
+    result = Runner.run_streamed(agent, input="Hello")
+    print("=== Run starting ===")
+
+    async for event in result.stream_events():
+        # Ignore the raw token deltas
+        if event.type == "raw_response_event":
+            continue
+        # Print when the active agent changes
+        elif event.type == "agent_updated_stream_event":
+            print(f"Agent updated: {event.new_agent.name}")
+            continue
+        # Handle each item type
+        elif event.type == "run_item_stream_event":
+            if event.item.type == "tool_call_item":
+                print("-- Tool was called")
+            elif event.item.type == "tool_call_output_item":
+                print(f"-- Tool output: {event.item.output}")
+            elif event.item.type == "message_output_item":
+                print(f"-- Message output:\n {ItemHelpers.text_message_output(event.item)}")
+            else:
+                pass  # Ignore other event types
+
+    print("=== Run complete ===")
+
+asyncio.run(main())
+```
+
+## Cancelling a streamed run
+
+Call `result.cancel()` to stop the run early. By default this stops immediately. To let the current turn finish cleanly before stopping, use `result.cancel(mode="after_turn")`.
+
+```python
+result = Runner.run_streamed(agent, "Tell me a very long story.")
+
+async for event in result.stream_events():
+    if event.type == "run_item_stream_event" and event.name == "message_output_created":
+        # Stop after the first complete message
+        result.cancel(mode="after_turn")
+```
+
+## Streaming with approvals
+
+Streaming is compatible with runs that pause for tool approval. When a tool requires approval, `stream_events()` finishes and `result.interruptions` contains the pending items. Serialize to `RunState`, resolve the interruptions, and resume with `Runner.run_streamed()`.
+
+```python
+result = Runner.run_streamed(agent, "Delete temporary files if they are no longer needed.")
+async for _event in result.stream_events():
+    pass
+
+if result.interruptions:
+    state = result.to_state()
+    for interruption in result.interruptions:
+        state.approve(interruption)
+    result = Runner.run_streamed(agent, state)
+    async for _event in result.stream_events():
+        pass
+```
+
+See the [human-in-the-loop guide](/advanced/human-in-the-loop) for a complete pause and resume walkthrough.

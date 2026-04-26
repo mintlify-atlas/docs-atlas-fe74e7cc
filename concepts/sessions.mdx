@@ -1,0 +1,384 @@
+---
+title: "Sessions: automatic conversation memory management"
+description: "Automatically persist and retrieve conversation history with Sessions. Covers SQLiteSession, RedisSession, custom backends, and history retrieval controls."
+---
+
+Sessions provide automatic conversation memory: the SDK retrieves history before each run and saves new items after each run. You never have to call `.to_input_list()` manually. Pass a `session` instance to `Runner.run()` and the SDK handles the rest.
+
+<Note>
+  Sessions manage client-side memory. They cannot be combined with `conversation_id`, `previous_response_id`, or `auto_previous_response_id` in the same run. Choose one persistence strategy per conversation.
+</Note>
+
+## Quick start
+
+```python
+from agents import Agent, Runner, SQLiteSession
+
+agent = Agent(
+    name="Assistant",
+    instructions="Reply very concisely.",
+)
+
+session = SQLiteSession("conversation_123")
+
+# First turn
+result = await Runner.run(
+    agent,
+    "What city is the Golden Gate Bridge in?",
+    session=session,
+)
+print(result.final_output)  # San Francisco
+
+# Second turn — agent automatically remembers previous context
+result = await Runner.run(
+    agent,
+    "What state is it in?",
+    session=session,
+)
+print(result.final_output)  # California
+
+# Also works with the synchronous runner
+result = Runner.run_sync(
+    agent,
+    "What's the population?",
+    session=session,
+)
+print(result.final_output)  # Approximately 39 million
+```
+
+---
+
+## Session lifecycle
+
+When a session is attached to a run:
+
+<Steps>
+  <Step title="History retrieval">
+    Before each run, the SDK calls `session.get_items()` to load the stored conversation history and prepends it to the input items.
+  </Step>
+  <Step title="Agent runs">
+    The agent processes the combined history plus the new user input.
+  </Step>
+  <Step title="History persistence">
+    After each run, the SDK calls `session.add_items()` to store all new items from the run (user input, assistant responses, tool calls, etc.).
+  </Step>
+</Steps>
+
+---
+
+## Core session operations
+
+```python
+from agents import SQLiteSession
+
+session = SQLiteSession("user_123", "conversations.db")
+
+# Retrieve all items
+items = await session.get_items()
+
+# Add new items
+await session.add_items([
+    {"role": "user", "content": "Hello"},
+    {"role": "assistant", "content": "Hi there!"},
+])
+
+# Remove and return the most recent item
+last_item = await session.pop_item()
+
+# Clear all items
+await session.clear_session()
+```
+
+### Using pop_item for corrections
+
+```python
+from agents import Agent, Runner, SQLiteSession
+
+agent = Agent(name="Assistant")
+session = SQLiteSession("correction_example")
+
+result = await Runner.run(agent, "What's 2 + 2?", session=session)
+print(f"Agent: {result.final_output}")
+
+# User wants to correct their question
+await session.pop_item()  # Remove agent's response
+await session.pop_item()  # Remove user's question
+
+result = await Runner.run(agent, "What's 2 + 3?", session=session)
+print(f"Agent: {result.final_output}")
+```
+
+---
+
+## Controlling history retrieval
+
+### Limit retrieved history
+
+Use `SessionSettings` with `RunConfig` to cap how many items are fetched before each run.
+
+```python
+from agents import Agent, RunConfig, Runner, SessionSettings, SQLiteSession
+
+agent = Agent(name="Assistant")
+session = SQLiteSession("conversation_123")
+
+result = await Runner.run(
+    agent,
+    "Summarize our recent discussion.",
+    session=session,
+    run_config=RunConfig(session_settings=SessionSettings(limit=50)),
+)
+```
+
+### Customize history merging
+
+Use `RunConfig.session_input_callback` to control exactly how session history and new input are combined before the model call.
+
+```python
+from agents import Agent, RunConfig, Runner, SQLiteSession
+
+def keep_recent_history(history, new_input):
+    # Keep only the last 10 history items, then append the new turn.
+    return history[-10:] + new_input
+
+agent = Agent(name="Assistant")
+session = SQLiteSession("conversation_123")
+
+result = await Runner.run(
+    agent,
+    "Continue from the latest updates only.",
+    session=session,
+    run_config=RunConfig(session_input_callback=keep_recent_history),
+)
+```
+
+---
+
+## Session backends
+
+Choose the backend that fits your deployment.
+
+<AccordionGroup>
+  <Accordion title="SQLiteSession (built-in)">
+    Lightweight SQLite-backed session. No extra dependencies. Good for local development and simple apps.
+
+    ```python
+    from agents import SQLiteSession
+
+    # In-memory (lost when process ends)
+    session = SQLiteSession("user_123")
+
+    # Persistent file-based
+    session = SQLiteSession("user_123", "conversations.db")
+    ```
+  </Accordion>
+
+  <Accordion title="AsyncSQLiteSession">
+    SQLite backed by `aiosqlite` for fully async I/O.
+
+    ```bash
+    pip install aiosqlite
+    ```
+
+    ```python
+    from agents.extensions.memory import AsyncSQLiteSession
+
+    session = AsyncSQLiteSession("user_123", db_path="conversations.db")
+    result = await Runner.run(agent, "Hello", session=session)
+    ```
+  </Accordion>
+
+  <Accordion title="RedisSession">
+    Shared session memory across multiple workers or services. Low-latency distributed deployments.
+
+    ```bash
+    pip install openai-agents[redis]
+    ```
+
+    ```python
+    from agents.extensions.memory import RedisSession
+
+    session = RedisSession.from_url(
+        "user_123",
+        url="redis://localhost:6379/0",
+    )
+    result = await Runner.run(agent, "Hello", session=session)
+    ```
+  </Accordion>
+
+  <Accordion title="SQLAlchemySession">
+    Production-ready session persistence using any SQLAlchemy-supported database (PostgreSQL, MySQL, etc.).
+
+    ```python
+    from agents.extensions.memory import SQLAlchemySession
+
+    session = SQLAlchemySession.from_url(
+        "user_123",
+        url="postgresql+asyncpg://user:pass@localhost/db",
+        create_tables=True,
+    )
+    ```
+  </Accordion>
+
+  <Accordion title="MongoDBSession">
+    Horizontally scalable, multi-process session storage backed by MongoDB.
+
+    ```bash
+    pip install openai-agents[mongodb]
+    ```
+
+    ```python
+    from agents.extensions.memory import MongoDBSession
+
+    session = MongoDBSession.from_uri(
+        "user-123",
+        uri="mongodb://localhost:27017",
+        database="agents",
+    )
+    result = await Runner.run(agent, "Hello", session=session)
+    await session.close()
+    ```
+  </Accordion>
+
+  <Accordion title="DaprSession">
+    Cloud-native session storage using Dapr state stores. Supports 30+ database backends with built-in telemetry.
+
+    ```bash
+    pip install openai-agents[dapr]
+    ```
+
+    ```python
+    from agents.extensions.memory import DaprSession
+
+    async with DaprSession.from_address(
+        "user_123",
+        state_store_name="statestore",
+        dapr_address="localhost:50001",
+    ) as session:
+        result = await Runner.run(agent, "Hello", session=session)
+        print(result.final_output)
+    ```
+  </Accordion>
+
+  <Accordion title="OpenAIConversationsSession">
+    Server-managed storage using the OpenAI Conversations API.
+
+    ```python
+    from agents import Agent, Runner, OpenAIConversationsSession
+
+    agent = Agent(name="Assistant", instructions="Reply very concisely.")
+    session = OpenAIConversationsSession()
+
+    result = await Runner.run(
+        agent, "What city is the Golden Gate Bridge in?", session=session
+    )
+    print(result.final_output)  # San Francisco
+
+    result = await Runner.run(agent, "What state is it in?", session=session)
+    print(result.final_output)  # California
+    ```
+  </Accordion>
+
+  <Accordion title="EncryptedSession">
+    Transparent encryption wrapper for any session backend, with optional TTL.
+
+    ```python
+    from agents.extensions.memory import EncryptedSession, SQLAlchemySession
+
+    underlying_session = SQLAlchemySession.from_url(
+        "user_123",
+        url="sqlite+aiosqlite:///conversations.db",
+        create_tables=True,
+    )
+
+    session = EncryptedSession(
+        session_id="user_123",
+        underlying_session=underlying_session,
+        encryption_key="your-secret-key",
+        ttl=600,  # 10 minutes
+    )
+
+    result = await Runner.run(agent, "Hello", session=session)
+    ```
+  </Accordion>
+</AccordionGroup>
+
+### Backend comparison
+
+| Session type | Best for | Notes |
+|---|---|---|
+| `SQLiteSession` | Local development, simple apps | Built-in, file-backed or in-memory |
+| `AsyncSQLiteSession` | Async SQLite | Requires `aiosqlite` |
+| `RedisSession` | Distributed low-latency deployments | Requires `openai-agents[redis]` |
+| `SQLAlchemySession` | Production apps with existing databases | Any SQLAlchemy-supported DB |
+| `MongoDBSession` | Horizontally scalable multi-process apps | Requires `openai-agents[mongodb]` |
+| `DaprSession` | Cloud-native deployments | Requires `openai-agents[dapr]` |
+| `OpenAIConversationsSession` | Server-managed OpenAI storage | OpenAI Conversations API |
+| `EncryptedSession` | Encryption + TTL on top of another session | Wraps any backend |
+
+---
+
+## Custom session implementations
+
+Implement the `SessionABC` interface to use your own storage backend:
+
+```python
+from agents.memory.session import SessionABC
+from agents.items import TResponseInputItem
+from typing import List
+
+class MyCustomSession(SessionABC):
+    def __init__(self, session_id: str):
+        self.session_id = session_id
+
+    async def get_items(self, limit: int | None = None) -> List[TResponseInputItem]:
+        """Retrieve conversation history for this session."""
+        ...
+
+    async def add_items(self, items: List[TResponseInputItem]) -> None:
+        """Store new items for this session."""
+        ...
+
+    async def pop_item(self) -> TResponseInputItem | None:
+        """Remove and return the most recent item from this session."""
+        ...
+
+    async def clear_session(self) -> None:
+        """Clear all items for this session."""
+        ...
+
+agent = Agent(name="Assistant")
+result = await Runner.run(
+    agent,
+    "Hello",
+    session=MyCustomSession("my_session"),
+)
+```
+
+---
+
+## Resuming interrupted runs
+
+If a run pauses for tool approval, resume it with the same session instance so the resumed turn continues the stored conversation history.
+
+```python
+result = await Runner.run(agent, "Delete temporary files that are no longer needed.", session=session)
+
+if result.interruptions:
+    state = result.to_state()
+    for interruption in result.interruptions:
+        state.approve(interruption)
+    result = await Runner.run(agent, state, session=session)
+```
+
+---
+
+## Session naming patterns
+
+Use meaningful session IDs to organize conversations:
+
+- User-based: `"user_12345"`
+- Thread-based: `"thread_abc123"`
+- Context-based: `"support_ticket_456"`
+
+Multiple agents can share the same session instance—both will see the same conversation history.

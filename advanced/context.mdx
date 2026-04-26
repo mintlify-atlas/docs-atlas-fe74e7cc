@@ -1,0 +1,215 @@
+---
+title: "Context management and RunContextWrapper"
+description: "Understand how to share state and dependencies across tools, hooks, and agents using RunContextWrapper, the TContext type parameter, and ToolContext."
+---
+
+Context in the Agents SDK has two distinct meanings: data that is local to your Python code (dependencies, mutable state, helper functions), and data that the LLM sees in the conversation history. This page focuses on the local context mechanism — `RunContextWrapper` and the `TContext` generic type parameter.
+
+## Local context with `RunContextWrapper`
+
+The SDK passes a `RunContextWrapper[T]` object to every tool function, lifecycle hook, and callback in a given run. The `T` type parameter is whatever Python object you pass to `Runner.run()` via the `context=` argument.
+
+<Steps>
+  <Step title="Define your context object">
+    Create any Python object — a dataclass, Pydantic model, or plain class. This object holds the state and dependencies your tools and hooks need.
+
+    ```python
+    from dataclasses import dataclass
+
+    @dataclass
+    class UserInfo:
+        name: str
+        uid: int
+    ```
+  </Step>
+
+  <Step title="Declare the type on your tools">
+    Annotate the first parameter of each tool or hook with `RunContextWrapper[YourContext]`. The SDK injects the wrapper automatically at runtime.
+
+    ```python
+    from agents import RunContextWrapper, function_tool
+
+    @function_tool
+    async def fetch_user_age(wrapper: RunContextWrapper[UserInfo]) -> str:
+        """Fetch the age of the user. Call this function to get user's age information."""
+        return f"The user {wrapper.context.name} is 47 years old"
+    ```
+  </Step>
+
+  <Step title="Annotate the agent with the generic type">
+    Passing the type parameter to `Agent[UserInfo]` lets the type checker catch mismatches between your agent's tools and the context type you intend to use.
+
+    ```python
+    from agents import Agent
+
+    agent = Agent[UserInfo](
+        name="Assistant",
+        tools=[fetch_user_age],
+    )
+    ```
+  </Step>
+
+  <Step title="Pass the context to Runner.run()">
+    Supply the context object via the `context=` keyword argument. The SDK wraps it in a `RunContextWrapper` and threads it through every tool call and hook.
+
+    ```python
+    import asyncio
+    from agents import Runner
+
+    async def main():
+        user_info = UserInfo(name="John", uid=123)
+
+        result = await Runner.run(
+            starting_agent=agent,
+            input="What is the age of the user?",
+            context=user_info,
+        )
+
+        print(result.final_output)
+        # The user John is 47 years old.
+
+    asyncio.run(main())
+    ```
+  </Step>
+</Steps>
+
+<Warning>
+The context object is **never** sent to the LLM. It exists only in your Python process and is available to your code — tools, hooks, and callbacks — not to the model.
+</Warning>
+
+## What `RunContextWrapper` exposes
+
+`RunContextWrapper` is a thin wrapper around your app-defined object. The fields you will use most often are:
+
+| Field | Description |
+|---|---|
+| `wrapper.context` | Your mutable app state and dependencies. |
+| `wrapper.usage` | Aggregated token and request usage for the current run. |
+| `wrapper.tool_input` | Structured input when the run is executing inside `Agent.as_tool()`. |
+| `wrapper.approve_tool(...)` | Programmatically approve a pending tool call. |
+| `wrapper.reject_tool(...)` | Programmatically reject a pending tool call. |
+
+Only `wrapper.context` is your app-defined object. The other fields are runtime metadata managed by the SDK.
+
+## Sharing state between tools
+
+Because `wrapper.context` is the same object reference across all tools in a single run, you can use it as a shared mutable store.
+
+```python
+import asyncio
+from dataclasses import dataclass, field
+from agents import Agent, RunContextWrapper, Runner, function_tool
+
+@dataclass
+class SessionState:
+    messages_seen: list[str] = field(default_factory=list)
+
+@function_tool
+async def record_message(wrapper: RunContextWrapper[SessionState], text: str) -> str:
+    """Record a message in the session log."""
+    wrapper.context.messages_seen.append(text)
+    return f"Recorded: {text}"
+
+@function_tool
+async def get_log(wrapper: RunContextWrapper[SessionState]) -> str:
+    """Return all recorded messages."""
+    return "\n".join(wrapper.context.messages_seen) or "No messages yet."
+
+agent = Agent[SessionState](
+    name="Logger",
+    instructions="Record the user's messages and retrieve the log on request.",
+    tools=[record_message, get_log],
+)
+
+async def main():
+    state = SessionState()
+    result = await Runner.run(agent, "Record 'hello' and then show the log.", context=state)
+    print(result.final_output)
+    print("Final state:", state.messages_seen)
+
+asyncio.run(main())
+```
+
+## Advanced: `ToolContext`
+
+When you need tool-level metadata — the tool's name, call ID, or raw argument string — use `ToolContext` instead of the base `RunContextWrapper`. `ToolContext` extends `RunContextWrapper`, so it has the same `.context` property plus additional fields.
+
+```python
+from typing import Annotated
+from pydantic import BaseModel, Field
+from agents import Agent, Runner, function_tool
+from agents.tool_context import ToolContext
+
+class WeatherContext(BaseModel):
+    user_id: str
+
+class Weather(BaseModel):
+    city: str = Field(description="The city name")
+    temperature_range: str = Field(description="The temperature range in Celsius")
+    conditions: str = Field(description="The weather conditions")
+
+@function_tool
+def get_weather(ctx: ToolContext[WeatherContext], city: Annotated[str, "The city to get the weather for"]) -> Weather:
+    print(f"[debug] Tool context: (name: {ctx.tool_name}, call_id: {ctx.tool_call_id}, args: {ctx.tool_arguments})")
+    return Weather(city=city, temperature_range="14-20C", conditions="Sunny with wind.")
+
+agent = Agent(
+    name="Weather Agent",
+    instructions="You are a helpful agent that can tell the weather of a given city.",
+    tools=[get_weather],
+)
+```
+
+`ToolContext` exposes:
+
+| Field | Description |
+|---|---|
+| `ctx.tool_name` | The name of the tool being invoked. |
+| `ctx.tool_call_id` | A unique identifier for this specific tool call. |
+| `ctx.tool_arguments` | The raw argument string passed to the tool. |
+| `ctx.tool_namespace` | The Responses namespace for the tool call when loaded through a namespace. |
+| `ctx.qualified_tool_name` | The tool name qualified with the namespace when one is available. |
+
+<Note>
+Use `ToolContext` only when you need tool-call-level metadata. For general state sharing between agents and tools, `RunContextWrapper` is sufficient.
+</Note>
+
+## Using context in lifecycle hooks
+
+`RunContextWrapper` is also passed to all lifecycle hooks. This allows you to log, mutate state, or gate behavior based on context values without coupling that logic to individual tools.
+
+```python
+from agents import Agent, RunContextWrapper, Runner
+from agents.lifecycle import RunHooks
+
+@dataclass
+class AppContext:
+    call_count: int = 0
+
+class CountingHooks(RunHooks[AppContext]):
+    async def on_tool_start(self, context: RunContextWrapper[AppContext], agent, tool) -> None:
+        context.context.call_count += 1
+        print(f"Tool {tool.name} starting (call #{context.context.call_count})")
+
+    async def on_tool_end(self, context: RunContextWrapper[AppContext], agent, tool, result) -> None:
+        print(f"Tool {tool.name} finished with: {result[:60]}")
+```
+
+## LLM context vs. local context
+
+To make data visible to the LLM itself (not just your Python code), you have several options:
+
+<CardGroup cols={2}>
+  <Card title="Agent instructions" icon="file-text">
+    Add dynamic data to the system prompt via a callable `instructions` function that receives `RunContextWrapper[T]` and returns a string.
+  </Card>
+  <Card title="Input to Runner.run()" icon="arrow-right">
+    Inject data directly into the `input` argument so it appears in the conversation history.
+  </Card>
+  <Card title="Function tools" icon="wrench">
+    Expose data on demand — the LLM calls a tool when it needs a specific piece of information.
+  </Card>
+  <Card title="Retrieval or web search" icon="search">
+    Use built-in hosted tools for grounding responses in files, databases, or real-time web results.
+  </Card>
+</CardGroup>

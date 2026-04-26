@@ -1,0 +1,345 @@
+---
+title: "Items: run items, model response, and ItemHelpers"
+description: "Reference for all RunItem subtypes produced during an agent run — messages, tool calls, handoffs, approvals — plus ModelResponse and ItemHelpers utilities."
+---
+
+As the agent loop runs, each model response is converted into typed `RunItem` objects that record what happened — messages, tool calls, tool outputs, handoffs, and more. These items are collected on `RunResult.new_items` and can be serialized back to input for the next run with `to_input_list()`.
+
+---
+
+## `RunItem` type alias
+
+```python
+from agents.items import RunItem
+```
+
+`RunItem` is a union of all item subtype classes:
+
+```python
+RunItem = (
+    MessageOutputItem
+    | ToolSearchCallItem
+    | ToolSearchOutputItem
+    | HandoffCallItem
+    | HandoffOutputItem
+    | ToolCallItem
+    | ToolCallOutputItem
+    | ReasoningItem
+    | MCPListToolsItem
+    | MCPApprovalRequestItem
+    | MCPApprovalResponseItem
+    | CompactionItem
+    | ToolApprovalItem
+)
+```
+
+---
+
+## Base class: `RunItemBase`
+
+All run item types inherit from `RunItemBase[T]`.
+
+<ResponseField name="agent" type="Agent[Any]">
+  The agent whose run produced this item. Accessed through a weak reference; may return `None` after `release_agent()` is called if the agent is garbage-collected.
+</ResponseField>
+
+<ResponseField name="raw_item" type="T">
+  The underlying Responses API output or input item. The generic type `T` is bound to a specific OpenAI SDK type for each subclass.
+</ResponseField>
+
+### Methods
+
+<ResponseField name="to_input_item" type="method">
+  ```python
+  def to_input_item(self) -> TResponseInputItem
+  ```
+  Convert this item to an input item suitable for passing back to the model in the next turn.
+</ResponseField>
+
+<ResponseField name="release_agent" type="method">
+  Drop the strong reference to the agent while keeping a weak reference. Useful for releasing memory after the run is complete.
+</ResponseField>
+
+---
+
+## `MessageOutputItem`
+
+A text (or refusal) message produced by the LLM.
+
+```python
+@dataclass
+class MessageOutputItem(RunItemBase[ResponseOutputMessage]):
+    raw_item: ResponseOutputMessage
+    type: Literal["message_output_item"] = "message_output_item"
+```
+
+Use `ItemHelpers.text_message_output(item)` to extract the text content.
+
+---
+
+## `ToolCallItem`
+
+A tool call emitted by the model — function call, computer action, file search, web search, image generation, code interpreter, shell call, or MCP call.
+
+```python
+@dataclass
+class ToolCallItem(RunItemBase[Any]):
+    raw_item: ToolCallItemTypes
+    type: Literal["tool_call_item"] = "tool_call_item"
+    description: str | None = None
+    title: str | None = None
+    tool_origin: ToolOrigin | None = None
+```
+
+<ResponseField name="tool_name" type="str | None">
+  The tool name from `raw_item`, if available.
+</ResponseField>
+
+<ResponseField name="call_id" type="str | None">
+  The call identifier from `raw_item`, if available.
+</ResponseField>
+
+`ToolCallItemTypes` covers `ResponseFunctionToolCall | ResponseComputerToolCall | ResponseFileSearchToolCall | ResponseFunctionWebSearch | McpCall | ResponseCodeInterpreterToolCall | ImageGenerationCall | LocalShellCall | dict[str, Any]`.
+
+---
+
+## `ToolCallOutputItem`
+
+The output returned after executing a tool call.
+
+```python
+@dataclass
+class ToolCallOutputItem(RunItemBase[Any]):
+    raw_item: ToolCallOutputTypes
+    output: Any
+    type: Literal["tool_call_output_item"] = "tool_call_output_item"
+    tool_origin: ToolOrigin | None = None
+```
+
+<ResponseField name="output" type="Any">
+  The Python value returned by the tool function. The `raw_item` contains the string representation sent back to the model.
+</ResponseField>
+
+<ResponseField name="call_id" type="str | None">
+  The call identifier linking this output to its `ToolCallItem`.
+</ResponseField>
+
+---
+
+## `HandoffCallItem`
+
+A function tool call that represents a handoff request.
+
+```python
+@dataclass
+class HandoffCallItem(RunItemBase[ResponseFunctionToolCall]):
+    raw_item: ResponseFunctionToolCall
+    type: Literal["handoff_call_item"] = "handoff_call_item"
+```
+
+---
+
+## `HandoffOutputItem`
+
+Produced after a handoff is executed, recording the source and target agents.
+
+```python
+@dataclass
+class HandoffOutputItem(RunItemBase[TResponseInputItem]):
+    raw_item: TResponseInputItem
+    source_agent: Agent[Any]
+    target_agent: Agent[Any]
+    type: Literal["handoff_output_item"] = "handoff_output_item"
+```
+
+---
+
+## `ToolApprovalItem`
+
+A tool call that requires human approval before execution. Present in `RunResult.interruptions` when the run is paused.
+
+```python
+@dataclass
+class ToolApprovalItem(RunItemBase[Any]):
+    raw_item: ToolApprovalRawItem
+    tool_name: str | None = None
+    type: Literal["tool_approval_item"] = "tool_approval_item"
+    tool_namespace: str | None = None
+    tool_origin: ToolOrigin | None = None
+```
+
+<ResponseField name="name" type="str | None">
+  The tool name for display and approval tracking.
+</ResponseField>
+
+<ResponseField name="qualified_name" type="str | None">
+  Display-friendly tool name, collapsing synthetic deferred namespaces.
+</ResponseField>
+
+<ResponseField name="arguments" type="str | None">
+  The raw JSON arguments string for the tool call.
+</ResponseField>
+
+<ResponseField name="call_id" type="str | None">
+  The call identifier for approval tracking.
+</ResponseField>
+
+<Note>
+  `ToolApprovalItem.to_input_item()` raises `AgentsException`. These items must be filtered out before sending input back to the model.
+</Note>
+
+---
+
+## `ReasoningItem`
+
+A reasoning chain item emitted by thinking/reasoning models.
+
+```python
+@dataclass
+class ReasoningItem(RunItemBase[ResponseReasoningItem]):
+    raw_item: ResponseReasoningItem
+    type: Literal["reasoning_item"] = "reasoning_item"
+```
+
+---
+
+## Other item types
+
+| Class | `type` literal | Raw item type |
+|-------|---------------|---------------|
+| `ToolSearchCallItem` | `"tool_search_call_item"` | `ResponseToolSearchCall \| dict` |
+| `ToolSearchOutputItem` | `"tool_search_output_item"` | `ResponseToolSearchOutputItem \| dict` |
+| `MCPListToolsItem` | `"mcp_list_tools_item"` | `McpListTools` |
+| `MCPApprovalRequestItem` | `"mcp_approval_request_item"` | `McpApprovalRequest` |
+| `MCPApprovalResponseItem` | `"mcp_approval_response_item"` | `McpApprovalResponse` |
+| `CompactionItem` | `"compaction_item"` | `TResponseInputItem` |
+
+---
+
+## `ModelResponse`
+
+```python
+from agents.items import ModelResponse
+```
+
+The raw response from one model call, before it is converted to `RunItem` objects.
+
+```python
+@pydantic.dataclasses.dataclass
+class ModelResponse:
+    output: list[TResponseOutputItem]
+    usage: Usage
+    response_id: str | None
+    request_id: str | None = None
+```
+
+<ResponseField name="output" type="list[TResponseOutputItem]">
+  The list of output items (messages, tool calls, etc.) from the model.
+</ResponseField>
+
+<ResponseField name="usage" type="Usage">
+  Token usage for this model call.
+</ResponseField>
+
+<ResponseField name="response_id" type="str | None">
+  The Responses API response ID. Pass to `Runner.run()` as `previous_response_id` to continue a stored conversation.
+</ResponseField>
+
+<ResponseField name="request_id" type="str | None">
+  The HTTP request ID for the underlying transport call, when available.
+</ResponseField>
+
+### Methods
+
+<ResponseField name="to_input_items" type="method">
+  ```python
+  def to_input_items(self) -> list[TResponseInputItem]
+  ```
+  Convert all output items to input items for the next model call.
+</ResponseField>
+
+---
+
+## `ItemHelpers`
+
+```python
+from agents.items import ItemHelpers
+```
+
+Static utility methods for working with items.
+
+<ResponseField name="extract_last_content" type="classmethod">
+  ```python
+  @classmethod
+  def extract_last_content(cls, message: TResponseOutputItem) -> str
+  ```
+  Extract the last text content or refusal string from a message output item.
+</ResponseField>
+
+<ResponseField name="extract_last_text" type="classmethod">
+  ```python
+  @classmethod
+  def extract_last_text(cls, message: TResponseOutputItem) -> str | None
+  ```
+  Extract the last text content, ignoring refusals. Returns `None` if no text content is present.
+</ResponseField>
+
+<ResponseField name="extract_text" type="classmethod">
+  ```python
+  @classmethod
+  def extract_text(cls, message: TResponseOutputItem) -> str | None
+  ```
+  Concatenate all text content from a message output item.
+</ResponseField>
+
+<ResponseField name="input_to_new_input_list" type="classmethod">
+  ```python
+  @classmethod
+  def input_to_new_input_list(
+      cls, input: str | list[TResponseInputItem]
+  ) -> list[TResponseInputItem]
+  ```
+  Normalize a plain string or existing input list into a list of input items. A plain string becomes a single `{"role": "user", "content": "..."}` item.
+</ResponseField>
+
+<ResponseField name="text_message_outputs" type="classmethod">
+  ```python
+  @classmethod
+  def text_message_outputs(cls, items: list[RunItem]) -> str
+  ```
+  Concatenate text from all `MessageOutputItem` objects in a list.
+</ResponseField>
+
+<ResponseField name="text_message_output" type="classmethod">
+  ```python
+  @classmethod
+  def text_message_output(cls, message: MessageOutputItem) -> str
+  ```
+  Extract the concatenated text from a single `MessageOutputItem`.
+</ResponseField>
+
+<ResponseField name="tool_call_output_item" type="classmethod">
+  ```python
+  @classmethod
+  def tool_call_output_item(
+      cls, tool_call: ResponseFunctionToolCall, output: Any
+  ) -> FunctionCallOutput
+  ```
+  Build a `FunctionCallOutput` dict from a tool call and its return value. Handles plain values (stringified) and structured outputs using `ToolOutputText`, `ToolOutputImage`, or `ToolOutputFileContent`.
+</ResponseField>
+
+### Example
+
+```python
+from agents.items import ItemHelpers
+
+result = await Runner.run(agent, "What is 2+2?")
+
+# Extract text from all messages
+all_text = ItemHelpers.text_message_outputs(result.new_items)
+
+# Convert result to input for a follow-up
+follow_up_input = result.to_input_list()
+follow_up_input.append({"role": "user", "content": "Are you sure?"})
+result2 = await Runner.run(agent, follow_up_input)
+```

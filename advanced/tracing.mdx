@@ -1,0 +1,276 @@
+---
+title: "Tracing: traces, spans, and custom processors"
+description: "The SDK auto-captures traces and spans. Create custom spans, build a TracingProcessor to export to external systems, and control tracing per run."
+---
+
+The Agents SDK includes built-in tracing that collects a comprehensive record of events during an agent run — LLM generations, tool calls, handoffs, guardrails, and custom spans you define. Traces are viewable in the [OpenAI Traces dashboard](https://platform.openai.com/traces) and can be exported to any external backend via a custom `TracingProcessor`.
+
+## Traces and spans
+
+- **A trace** represents one end-to-end operation of a workflow. It has a `workflow_name`, a unique `trace_id`, an optional `group_id` to link traces from the same conversation, optional `metadata`, and a `disabled` flag.
+- **A span** represents a single operation with a start and end time. Each span has `started_at`, `ended_at`, `trace_id`, and `parent_id` fields, plus `span_data` that describes what the span recorded (e.g. `AgentSpanData`, `GenerationSpanData`, `FunctionSpanData`).
+
+## What is traced by default
+
+The SDK automatically wraps the following:
+
+| Operation | Span type |
+|---|---|
+| Entire `Runner.run()` / `run_sync()` / `run_streamed()` | `trace()` |
+| Each agent execution | `agent_span()` |
+| LLM generations | `generation_span()` |
+| Function tool calls | `function_span()` |
+| Guardrail evaluations | `guardrail_span()` |
+| Handoffs between agents | `handoff_span()` |
+| Audio inputs (speech-to-text) | `transcription_span()` |
+| Audio outputs (text-to-speech) | `speech_span()` |
+
+## Disabling tracing
+
+<Tabs>
+  <Tab title="Environment variable">
+    ```bash
+    export OPENAI_AGENTS_DISABLE_TRACING=1
+    ```
+  </Tab>
+  <Tab title="Global code setting">
+    ```python
+    from agents import set_tracing_disabled
+
+    set_tracing_disabled(True)
+    ```
+  </Tab>
+  <Tab title="Per run">
+    ```python
+    from agents import Runner, RunConfig
+
+    result = await Runner.run(
+        agent,
+        "Hello",
+        run_config=RunConfig(tracing_disabled=True),
+    )
+    ```
+  </Tab>
+</Tabs>
+
+<Note>
+For organizations operating under a Zero Data Retention (ZDR) policy using OpenAI APIs, tracing is unavailable.
+</Note>
+
+## Grouping multiple runs into one trace
+
+Wrap multiple `Runner.run()` calls in a `with trace(...)` context manager to group them into a single trace rather than creating two separate traces.
+
+```python
+from agents import Agent, Runner, trace
+
+async def main():
+    agent = Agent(name="Joke generator", instructions="Tell funny jokes.")
+
+    with trace("Joke workflow"):
+        first_result = await Runner.run(agent, "Tell me a joke")
+        second_result = await Runner.run(agent, f"Rate this joke: {first_result.final_output}")
+        print(f"Joke: {first_result.final_output}")
+        print(f"Rating: {second_result.final_output}")
+```
+
+## Creating custom spans
+
+Use `custom_span()` to attach arbitrary structured data to a span. Spans automatically nest under the nearest active span.
+
+```python
+from agents.tracing import custom_span
+
+with custom_span("my_operation", data={"step": "preprocessing", "records": 42}):
+    # your code here
+    pass
+```
+
+Other span constructors are available for specific use cases:
+
+<AccordionGroup>
+  <Accordion title="agent_span()">
+    Wrap a named agent execution manually, including its available tools and handoff targets.
+
+    ```python
+    from agents.tracing import agent_span
+
+    with agent_span(
+        name="Research Agent",
+        tools=["web_search", "file_read"],
+        handoffs=["Writer Agent"],
+    ):
+        ...
+    ```
+  </Accordion>
+
+  <Accordion title="function_span()">
+    Record a function tool call with its input and output strings.
+
+    ```python
+    from agents.tracing import function_span
+
+    with function_span(name="fetch_data", input='{"query": "revenue"}', output="$1.2M"):
+        ...
+    ```
+  </Accordion>
+
+  <Accordion title="generation_span()">
+    Capture LLM generation details including the input message sequence, output, model name, and usage data.
+
+    ```python
+    from agents.tracing import generation_span
+
+    with generation_span(
+        model="gpt-4.1",
+        model_config={"temperature": 0.2},
+        usage={"input_tokens": 120, "output_tokens": 45},
+    ):
+        ...
+    ```
+  </Accordion>
+
+  <Accordion title="guardrail_span()">
+    Record a guardrail evaluation and whether it was triggered.
+
+    ```python
+    from agents.tracing import guardrail_span
+
+    with guardrail_span(name="profanity_check", triggered=False):
+        ...
+    ```
+  </Accordion>
+</AccordionGroup>
+
+## Immediate export in long-running workers
+
+The default `BatchTraceProcessor` exports in the background every few seconds. In long-running workers (Celery, RQ, FastAPI background tasks), call `flush_traces()` after the trace context exits to guarantee delivery.
+
+<CodeGroup>
+```python Celery task
+from agents import Runner, flush_traces, trace
+
+@celery_app.task
+def run_agent_task(prompt: str):
+    try:
+        with trace("celery_task"):
+            result = Runner.run_sync(agent, prompt)
+        return result.final_output
+    finally:
+        flush_traces()
+```
+
+```python FastAPI background task
+from fastapi import BackgroundTasks, FastAPI
+from agents import Runner, flush_traces, trace
+
+app = FastAPI()
+
+def process_in_background(prompt: str) -> None:
+    try:
+        with trace("background_job"):
+            Runner.run_sync(agent, prompt)
+    finally:
+        flush_traces()
+
+@app.post("/run")
+async def run(prompt: str, background_tasks: BackgroundTasks):
+    background_tasks.add_task(process_in_background, prompt)
+    return {"status": "queued"}
+```
+</CodeGroup>
+
+## Sensitive data
+
+`generation_span()` stores LLM inputs/outputs and `function_span()` stores tool inputs/outputs. To prevent capturing this data:
+
+```python
+from agents import RunConfig, Runner
+
+result = await Runner.run(
+    agent,
+    "Hello",
+    run_config=RunConfig(trace_include_sensitive_data=False),
+)
+```
+
+Set `OPENAI_AGENTS_TRACE_INCLUDE_SENSITIVE_DATA=false` to change the default without code changes.
+
+## Custom tracing processors
+
+To send traces to an additional or alternative backend, implement the `TracingProcessor` interface and register it with the SDK.
+
+```python
+from agents.tracing.processor_interface import TracingProcessor
+
+class CustomProcessor(TracingProcessor):
+    def on_trace_start(self, trace):
+        print(f"Trace started: {trace.name} ({trace.trace_id})")
+
+    def on_trace_end(self, trace):
+        print(f"Trace ended: {trace.name}")
+
+    def on_span_start(self, span):
+        pass
+
+    def on_span_end(self, span):
+        # Export span to your backend here
+        print(f"Span: {span.span_data}")
+
+    def shutdown(self):
+        pass
+
+    def force_flush(self):
+        pass
+```
+
+Register an **additional** processor (runs alongside the default OpenAI exporter):
+
+```python
+from agents.tracing import add_trace_processor
+
+add_trace_processor(CustomProcessor())
+```
+
+**Replace** the default processors entirely (traces will not be sent to OpenAI unless you include an exporter that does so):
+
+```python
+from agents.tracing import set_trace_processors
+
+set_trace_processors([CustomProcessor()])
+```
+
+## Tracing with non-OpenAI models
+
+Use a separate OpenAI API key purely for tracing when your agents run against a non-OpenAI provider.
+
+```python
+import os
+from agents import set_tracing_export_api_key, Agent, Runner
+from agents.extensions.models.any_llm_model import AnyLLMModel
+
+set_tracing_export_api_key(os.environ["OPENAI_API_KEY"])
+
+model = AnyLLMModel(
+    model="your-provider/your-model-name",
+    api_key="your-api-key",
+)
+
+agent = Agent(name="Assistant", model=model)
+```
+
+For a single run only, pass the tracing key via `RunConfig` instead of changing the global exporter:
+
+```python
+from agents import Runner, RunConfig
+
+await Runner.run(
+    agent,
+    input="Hello",
+    run_config=RunConfig(tracing={"api_key": "sk-tracing-123"}),
+)
+```
+
+## Ecosystem integrations
+
+Many community and vendor observability platforms support the Agents SDK tracing surface, including Weights & Biases, Arize-Phoenix, MLflow, Braintrust, Pydantic Logfire, AgentOps, LangSmith, Langfuse, Langtrace, Datadog, and others. Each integration registers a custom `TracingProcessor` that forwards spans to its backend — refer to the respective platform's documentation for setup instructions.

@@ -1,0 +1,350 @@
+---
+title: "Results: RunResult, streaming, stream events, and Usage"
+description: "Reference for RunResult and RunResultStreaming: final_output, new_items, to_input_list(), stream event types, Usage token counts, and AgentToolInvocation."
+---
+
+`Runner.run()` returns a `RunResult`. `Runner.run_streamed()` returns a `RunResultStreaming`. Both share a common base class and expose the same core fields.
+
+---
+
+## `RunResult`
+
+```python
+from agents import RunResult
+```
+
+The result of a completed synchronous agent run.
+
+### Fields (inherited from `RunResultBase`)
+
+<ResponseField name="input" type="str | list[TResponseInputItem]">
+  The original input passed to `Runner.run()`. May differ from what you passed if a handoff input filter rewrote the history.
+</ResponseField>
+
+<ResponseField name="new_items" type="list[RunItem]">
+  All items generated during the run: messages, tool calls, tool outputs, handoffs, reasoning items, etc. See [Items](/api-reference/items).
+</ResponseField>
+
+<ResponseField name="raw_responses" type="list[ModelResponse]">
+  The raw `ModelResponse` objects from each model call, in order.
+</ResponseField>
+
+<ResponseField name="final_output" type="Any">
+  The final output of the last agent. The type depends on the agent's `output_type` setting — `str` by default, or a Pydantic model when structured output is configured.
+</ResponseField>
+
+<ResponseField name="last_agent" type="Agent[Any]">
+  The agent that produced the final output. Useful when following multi-agent handoff chains.
+</ResponseField>
+
+<ResponseField name="input_guardrail_results" type="list[InputGuardrailResult]">
+  Results from all input guardrails that ran.
+</ResponseField>
+
+<ResponseField name="output_guardrail_results" type="list[OutputGuardrailResult]">
+  Results from all output guardrails that ran.
+</ResponseField>
+
+<ResponseField name="context_wrapper" type="RunContextWrapper[Any]">
+  The context wrapper for the run, giving access to the user context object and usage tracking.
+</ResponseField>
+
+<ResponseField name="interruptions" type="list[ToolApprovalItem]">
+  Pending tool approval requests. Non-empty when the run was paused for human-in-the-loop approval.
+</ResponseField>
+
+### Fields (specific to `RunResult`)
+
+<ResponseField name="max_turns" type="int" default="10">
+  The maximum number of turns configured for this run.
+</ResponseField>
+
+### Methods
+
+<ResponseField name="final_output_as" type="method">
+  ```python
+  def final_output_as(self, cls: type[T], raise_if_incorrect_type: bool = False) -> T
+  ```
+  Convenience cast of `final_output` to a specific type. Set `raise_if_incorrect_type=True` to raise `TypeError` if the value is not an instance of `cls`.
+</ResponseField>
+
+<ResponseField name="to_input_list" type="method">
+  ```python
+  def to_input_list(self, *, mode: ToInputListMode = "preserve_all") -> list[TResponseInputItem]
+  ```
+  Build a new input list for a follow-up run. Combines the original input with all items from `new_items`.
+
+  - `mode="preserve_all"` (default): converts all `new_items` items into input.
+  - `mode="normalized"`: prefers the canonical continuation input when a handoff filter rewrote history.
+</ResponseField>
+
+<ResponseField name="to_state" type="method">
+  ```python
+  def to_state(self) -> RunState[Any]
+  ```
+  Convert this result to a `RunState` for resuming an interrupted run (for example, after approving a tool call in `interruptions`).
+</ResponseField>
+
+<ResponseField name="last_response_id" type="property">
+  `str | None` — The `response_id` from the last raw model response. Pass to `Runner.run()` as `previous_response_id` to continue a stored Responses API conversation.
+</ResponseField>
+
+<ResponseField name="agent_tool_invocation" type="property">
+  `AgentToolInvocation | None` — Metadata when this run was produced by calling an agent as a tool via `Agent.as_tool()`. Returns `None` for top-level runs.
+</ResponseField>
+
+<ResponseField name="release_agents" type="method">
+  Drop strong references to agents held by this result and its items. Call when you are done inspecting the result and want to free memory.
+</ResponseField>
+
+### Example
+
+```python
+from agents import Agent, Runner
+
+agent = Agent(name="math", model="gpt-4.1")
+result = await Runner.run(agent, "What is 12 * 8?")
+
+print(result.final_output)        # "96"
+print(result.last_agent.name)     # "math"
+
+# Continue the conversation
+follow_up = result.to_input_list()
+follow_up.append({"role": "user", "content": "Now double that."})
+result2 = await Runner.run(agent, follow_up)
+```
+
+---
+
+## `RunResultStreaming`
+
+```python
+from agents import RunResultStreaming
+```
+
+Returned by `Runner.run_streamed()`. You must consume the stream via `stream_events()` to drive the background run loop.
+
+### Fields (additional, on top of `RunResultBase`)
+
+<ResponseField name="current_agent" type="Agent[Any]">
+  The agent currently running. Updates as handoffs occur during the stream.
+</ResponseField>
+
+<ResponseField name="current_turn" type="int">
+  The current agent loop turn number.
+</ResponseField>
+
+<ResponseField name="max_turns" type="int">
+  The maximum number of turns for this run.
+</ResponseField>
+
+<ResponseField name="is_complete" type="bool">
+  `True` when the run has finished.
+</ResponseField>
+
+### Methods
+
+<ResponseField name="stream_events" type="async generator method">
+  ```python
+  async def stream_events(self) -> AsyncIterator[StreamEvent]
+  ```
+  Iterate over `StreamEvent` objects as they are produced. The run loop executes in the background while you consume events.
+
+  Raises:
+  - `MaxTurnsExceeded` — if the agent exceeds `max_turns`.
+  - `InputGuardrailTripwireTriggered` / `OutputGuardrailTripwireTriggered` — if a guardrail fires.
+</ResponseField>
+
+<ResponseField name="cancel" type="method">
+  ```python
+  def cancel(self, mode: Literal["immediate", "after_turn"] = "immediate") -> None
+  ```
+  Cancel the streaming run.
+
+  - `"immediate"` (default): cancel all tasks immediately.
+  - `"after_turn"`: complete the current agent turn gracefully before stopping.
+</ResponseField>
+
+<ResponseField name="to_state" type="method">
+  Same as `RunResult.to_state()` — convert to `RunState` for resuming after interruption.
+</ResponseField>
+
+<ResponseField name="run_loop_exception" type="property">
+  `BaseException | None` — Any exception raised by the background run loop. Check this after consuming the stream to detect silent failures.
+</ResponseField>
+
+### Example
+
+```python
+from agents import Agent, Runner
+
+agent = Agent(name="writer", model="gpt-4.1")
+result = Runner.run_streamed(agent, "Write a haiku about the ocean.")
+
+async for event in result.stream_events():
+    if event.type == "raw_response_event":
+        if event.data.type == "response.output_text.delta":
+            print(event.data.delta, end="", flush=True)
+
+print()  # newline after streaming
+print("Final output:", result.final_output)
+```
+
+---
+
+## `StreamEvent` types
+
+```python
+from agents.stream_events import StreamEvent, RawResponsesStreamEvent, RunItemStreamEvent, AgentUpdatedStreamEvent
+```
+
+`StreamEvent` is a union:
+
+```python
+StreamEvent = RawResponsesStreamEvent | RunItemStreamEvent | AgentUpdatedStreamEvent
+```
+
+### `RawResponsesStreamEvent`
+
+```python
+@dataclass
+class RawResponsesStreamEvent:
+    data: TResponseStreamEvent
+    type: Literal["raw_response_event"] = "raw_response_event"
+```
+
+A raw event forwarded directly from the model's streaming response. `data` is a `ResponseStreamEvent` from the OpenAI SDK.
+
+### `RunItemStreamEvent`
+
+```python
+@dataclass
+class RunItemStreamEvent:
+    name: Literal[
+        "message_output_created",
+        "handoff_requested",
+        "handoff_occured",
+        "tool_called",
+        "tool_search_called",
+        "tool_search_output_created",
+        "tool_output",
+        "reasoning_item_created",
+        "mcp_approval_requested",
+        "mcp_approval_response",
+        "mcp_list_tools",
+    ]
+    item: RunItem
+    type: Literal["run_item_stream_event"] = "run_item_stream_event"
+```
+
+A semantic event wrapping a completed `RunItem`. Use `name` to filter for specific activity types.
+
+### `AgentUpdatedStreamEvent`
+
+```python
+@dataclass
+class AgentUpdatedStreamEvent:
+    new_agent: Agent[Any]
+    type: Literal["agent_updated_stream_event"] = "agent_updated_stream_event"
+```
+
+Emitted when a handoff causes the active agent to change mid-stream.
+
+---
+
+## `Usage`
+
+```python
+from agents import Usage
+```
+
+Tracks token consumption across all model calls in a run.
+
+```python
+@pydantic.dataclasses.dataclass
+class Usage:
+    requests: int = 0
+    input_tokens: int = 0
+    input_tokens_details: InputTokensDetails = ...
+    output_tokens: int = 0
+    output_tokens_details: OutputTokensDetails = ...
+    total_tokens: int = 0
+    request_usage_entries: list[RequestUsage] = []
+```
+
+<ResponseField name="requests" type="int">
+  Total number of model API calls made.
+</ResponseField>
+
+<ResponseField name="input_tokens" type="int">
+  Total input tokens sent across all calls.
+</ResponseField>
+
+<ResponseField name="input_tokens_details" type="InputTokensDetails">
+  Breakdown including `cached_tokens`.
+</ResponseField>
+
+<ResponseField name="output_tokens" type="int">
+  Total output tokens received across all calls.
+</ResponseField>
+
+<ResponseField name="output_tokens_details" type="OutputTokensDetails">
+  Breakdown including `reasoning_tokens`.
+</ResponseField>
+
+<ResponseField name="total_tokens" type="int">
+  Sum of input and output tokens.
+</ResponseField>
+
+<ResponseField name="request_usage_entries" type="list[RequestUsage]">
+  Per-request usage breakdown. Each entry has `input_tokens`, `output_tokens`, `total_tokens`, `input_tokens_details`, and `output_tokens_details`. Useful for per-call cost analysis.
+</ResponseField>
+
+### Methods
+
+<ResponseField name="add" type="method">
+  ```python
+  def add(self, other: Usage) -> None
+  ```
+  Accumulate another `Usage` object into this one in place. Automatically appends to `request_usage_entries` when the added usage represents a single request.
+</ResponseField>
+
+Access `usage` through `result.context_wrapper.usage`:
+
+```python
+result = await Runner.run(agent, "Hello")
+usage = result.context_wrapper.usage
+print(f"Tokens used: {usage.total_tokens} ({usage.requests} requests)")
+```
+
+---
+
+## `AgentToolInvocation`
+
+```python
+from agents.result import AgentToolInvocation
+```
+
+Immutable metadata attached to a `RunResult` produced by calling an agent as a tool via `Agent.as_tool()`.
+
+```python
+@dataclass(frozen=True)
+class AgentToolInvocation:
+    tool_name: str
+    tool_call_id: str
+    tool_arguments: str
+```
+
+<ResponseField name="tool_name" type="str">
+  The tool name exposed to the model for this nested agent invocation.
+</ResponseField>
+
+<ResponseField name="tool_call_id" type="str">
+  The tool call ID for the nested invocation.
+</ResponseField>
+
+<ResponseField name="tool_arguments" type="str">
+  The raw JSON arguments string for the nested invocation.
+</ResponseField>
+
+Access via `result.agent_tool_invocation`. Returns `None` for top-level runs.

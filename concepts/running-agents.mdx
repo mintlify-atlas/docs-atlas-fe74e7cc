@@ -1,0 +1,313 @@
+---
+title: "Running agents: Runner methods, RunConfig, and state"
+description: "Run agents with Runner.run(), run_sync(), and run_streamed(). Covers RunConfig, conversation memory strategies, max turns, error handlers, and exceptions."
+---
+
+The `Runner` class executes agents. You pass a starting agent and input, and the SDK manages the turn loop: calling the model, running tools, following handoffs, and stopping when the agent produces a final output. Each call to a `Runner` method represents one logical conversation turn.
+
+## The three run methods
+
+<Tabs>
+  <Tab title="Runner.run()">
+    Asynchronous. Returns a [`RunResult`](/concepts/results) when the run completes.
+
+    ```python
+    from agents import Agent, Runner
+
+    async def main():
+        agent = Agent(name="Assistant", instructions="You are a helpful assistant")
+
+        result = await Runner.run(agent, "Write a haiku about recursion in programming.")
+        print(result.final_output)
+        # Code within the code,
+        # Functions calling themselves,
+        # Infinite loop's dance
+    ```
+  </Tab>
+  <Tab title="Runner.run_sync()">
+    Synchronous wrapper around `Runner.run()`. Use this outside of an existing async event loop.
+
+    ```python
+    from agents import Agent, Runner
+
+    agent = Agent(name="Assistant", instructions="Be concise.")
+    result = Runner.run_sync(agent, "What is the capital of France?")
+    print(result.final_output)
+    ```
+  </Tab>
+  <Tab title="Runner.run_streamed()">
+    Asynchronous. Returns a [`RunResultStreaming`](/concepts/results) immediately. Consume events via `stream_events()` as the model generates them.
+
+    ```python
+    from agents import Agent, Runner
+
+    agent = Agent(name="Assistant", instructions="Be concise.")
+    result = Runner.run_streamed(agent, "Summarize recursion in one sentence.")
+
+    async for event in result.stream_events():
+        if event.type == "raw_response_event":
+            continue
+        print(event.type)
+    ```
+  </Tab>
+</Tabs>
+
+---
+
+## The agent loop
+
+When you call any run method, the SDK executes this loop:
+
+<Steps>
+  <Step title="Call the LLM">
+    The current agent's model is called with the current input and instructions.
+  </Step>
+  <Step title="Process the output">
+    - If the model produces a final text output (with no pending tool calls), the loop ends and the result is returned.
+    - If the model calls tools, the SDK runs those tools, appends the results, and loops back to step 1.
+    - If the model triggers a handoff, the SDK updates the active agent and input, then loops back to step 1.
+  </Step>
+  <Step title="Check turn limit">
+    If the number of model calls exceeds `max_turns`, the SDK raises `MaxTurnsExceeded`.
+  </Step>
+</Steps>
+
+<Note>
+  A run is considered to have produced a "final output" when the model emits text output matching the expected type with no pending tool calls.
+</Note>
+
+---
+
+## RunConfig options
+
+Pass a `RunConfig` to any run method to override global settings for that run without changing each agent definition.
+
+```python
+from agents import Agent, Runner, RunConfig
+
+agent = Agent(name="Assistant", instructions="Answer concisely.")
+result = Runner.run_sync(
+    agent,
+    "Explain quines",
+    run_config=RunConfig(tracing_disabled=True),
+)
+```
+
+<AccordionGroup>
+  <Accordion title="Model, provider, and session defaults">
+    | Field | Description |
+    |---|---|
+    | `model` | Override the model for all agents in this run |
+    | `model_provider` | Provide a custom model-name resolver (defaults to OpenAI) |
+    | `model_settings` | Override agent-specific settings globally (e.g. `temperature`) |
+    | `session_settings` | Override session-level defaults such as history limit |
+    | `session_input_callback` | Customize how new input merges with session history before each turn |
+  </Accordion>
+
+  <Accordion title="Guardrails, handoffs, and model input">
+    | Field | Description |
+    |---|---|
+    | `input_guardrails` | Add extra input guardrails to every run |
+    | `output_guardrails` | Add extra output guardrails to every run |
+    | `handoff_input_filter` | Global input filter applied to all handoffs that don't define their own |
+    | `nest_handoff_history` | Opt-in beta: collapse prior transcript before passing to the next agent |
+    | `handoff_history_mapper` | Replace the built-in summary function used when `nest_handoff_history=True` |
+    | `call_model_input_filter` | Edit the fully prepared model input immediately before the model call |
+    | `reasoning_item_id_policy` | Control whether reasoning item IDs are preserved or stripped |
+  </Accordion>
+
+  <Accordion title="Tracing and observability">
+    | Field | Description |
+    |---|---|
+    | `tracing_disabled` | Disable tracing for the entire run |
+    | `tracing` | Pass a `TracingConfig` to override trace export settings |
+    | `trace_include_sensitive_data` | Include LLM and tool call inputs/outputs in traces |
+    | `workflow_name` | Tracing workflow name |
+    | `trace_id` | Trace ID |
+    | `group_id` | Link traces across multiple runs |
+    | `trace_metadata` | Metadata to include on all traces |
+  </Accordion>
+
+  <Accordion title="Tool error behavior">
+    | Field | Description |
+    |---|---|
+    | `tool_error_formatter` | Customize the model-visible message when a tool call is rejected during approval flows |
+  </Accordion>
+</AccordionGroup>
+
+### Trimming history with call_model_input_filter
+
+Use `call_model_input_filter` to edit the model input right before the model call—for example, to limit how many messages are sent.
+
+```python
+from agents import Agent, Runner, RunConfig
+from agents.run import CallModelData, ModelInputData
+
+def drop_old_messages(data: CallModelData[None]) -> ModelInputData:
+    # Keep only the last 5 items and preserve existing instructions.
+    trimmed = data.model_data.input[-5:]
+    return ModelInputData(input=trimmed, instructions=data.model_data.instructions)
+
+agent = Agent(name="Assistant", instructions="Answer concisely.")
+result = Runner.run_sync(
+    agent,
+    "Explain quines",
+    run_config=RunConfig(call_model_input_filter=drop_old_messages),
+)
+```
+
+---
+
+## Memory and conversation state
+
+There are four strategies for carrying state across turns. Pick one per conversation—mixing client-managed and server-managed history can duplicate context.
+
+<CardGroup cols={2}>
+  <Card title="to_input_list()" icon="list">
+    **Client-managed, any provider.** Manually chain turns by passing the previous result's input list plus the new user message. Full control, no extra dependencies.
+  </Card>
+  <Card title="Sessions" icon="database">
+    **Client-managed, any provider.** The SDK loads and saves history for you. Pass a `session` object to `Runner.run()`. See [Sessions](/concepts/sessions).
+  </Card>
+  <Card title="conversation_id" icon="server">
+    **OpenAI-managed.** A named server-side conversation shareable across workers or services. Pass only the new user turn on each request.
+  </Card>
+  <Card title="previous_response_id" icon="link">
+    **OpenAI-managed.** Lightweight response chaining. Pass `result.last_response_id` on the next turn.
+  </Card>
+</CardGroup>
+
+### Manual conversation management
+
+```python
+from agents import Agent, Runner
+from agents.tracing import trace
+
+async def main():
+    agent = Agent(name="Assistant", instructions="Reply very concisely.")
+
+    with trace(workflow_name="Conversation", group_id="thread_123"):
+        # First turn
+        result = await Runner.run(agent, "What city is the Golden Gate Bridge in?")
+        print(result.final_output)  # San Francisco
+
+        # Second turn
+        new_input = result.to_input_list() + [{"role": "user", "content": "What state is it in?"}]
+        result = await Runner.run(agent, new_input)
+        print(result.final_output)  # California
+```
+
+### Automatic conversation management with sessions
+
+```python
+from agents import Agent, Runner, SQLiteSession
+
+async def main():
+    agent = Agent(name="Assistant", instructions="Reply very concisely.")
+    session = SQLiteSession("conversation_123")
+
+    result = await Runner.run(agent, "What city is the Golden Gate Bridge in?", session=session)
+    print(result.final_output)  # San Francisco
+
+    # Second turn — agent automatically remembers previous context
+    result = await Runner.run(agent, "What state is it in?", session=session)
+    print(result.final_output)  # California
+```
+
+### Server-managed with conversation_id
+
+```python
+from agents import Agent, Runner
+from openai import AsyncOpenAI
+
+client = AsyncOpenAI()
+
+async def main():
+    agent = Agent(name="Assistant", instructions="Reply very concisely.")
+
+    conversation = await client.conversations.create()
+    conv_id = conversation.id
+
+    while True:
+        user_input = input("You: ")
+        result = await Runner.run(agent, user_input, conversation_id=conv_id)
+        print(f"Assistant: {result.final_output}")
+```
+
+### Server-managed with previous_response_id
+
+```python
+from agents import Agent, Runner
+
+async def main():
+    agent = Agent(name="Assistant", instructions="Reply very concisely.")
+    previous_response_id = None
+
+    while True:
+        user_input = input("You: ")
+        result = await Runner.run(
+            agent,
+            user_input,
+            previous_response_id=previous_response_id,
+            auto_previous_response_id=True,
+        )
+        previous_response_id = result.last_response_id
+        print(f"Assistant: {result.final_output}")
+```
+
+<Note>
+  Sessions cannot be combined with `conversation_id`, `previous_response_id`, or `auto_previous_response_id` in the same run. Choose one strategy per conversation.
+</Note>
+
+---
+
+## Error handlers
+
+By default, exceeding `max_turns` raises `MaxTurnsExceeded`. Use `error_handlers` to return a controlled fallback output instead.
+
+```python
+from agents import (
+    Agent,
+    RunErrorHandlerInput,
+    RunErrorHandlerResult,
+    Runner,
+)
+
+agent = Agent(name="Assistant", instructions="Be concise.")
+
+def on_max_turns(_data: RunErrorHandlerInput[None]) -> RunErrorHandlerResult:
+    return RunErrorHandlerResult(
+        final_output="I couldn't finish within the turn limit. Please narrow the request.",
+        include_in_history=False,
+    )
+
+result = Runner.run_sync(
+    agent,
+    "Analyze this long transcript",
+    max_turns=3,
+    error_handlers={"max_turns": on_max_turns},
+)
+print(result.final_output)
+```
+
+Set `include_in_history=False` when you do not want the fallback output appended to conversation history.
+
+---
+
+## Exceptions
+
+The SDK raises the following exceptions:
+
+| Exception | When it is raised |
+|---|---|
+| `AgentsException` | Base class for all SDK exceptions |
+| `MaxTurnsExceeded` | The run exceeded `max_turns` |
+| `ModelBehaviorError` | The model produced unexpected output (malformed JSON, unexpected tool use) |
+| `ToolTimeoutError` | A function tool exceeded its configured timeout with `timeout_behavior="raise_exception"` |
+| `UserError` | Incorrect SDK usage (invalid configuration, misused API) |
+| `InputGuardrailTripwireTriggered` | An input guardrail's tripwire was triggered |
+| `OutputGuardrailTripwireTriggered` | An output guardrail's tripwire was triggered |
+
+<Warning>
+  `ModelBehaviorError` typically signals a model-side problem (bad JSON or unexpected tool calls). If you see this frequently, check your `output_type` schema or tool definitions for ambiguities.
+</Warning>

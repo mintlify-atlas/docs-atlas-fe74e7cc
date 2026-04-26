@@ -1,0 +1,233 @@
+---
+title: "Agent — OpenAI Agents SDK core class reference"
+description: "Complete reference for the Agent class: constructor parameters, methods like clone() and as_tool(), related types AgentBase and StopAtTools, and usage examples."
+---
+
+The `Agent` class is the central building block of the Agents SDK. It represents an AI model configured with instructions, tools, guardrails, and handoffs. Agents are generic over a context type `TContext`, which is a mutable object you create and pass through tool functions, handoffs, and guardrails.
+
+```python
+from agents import Agent
+
+agent = Agent(
+    name="Support agent",
+    instructions="You are a helpful customer support assistant.",
+)
+```
+
+## Constructor
+
+`Agent` is a Python dataclass. All parameters are keyword arguments except `name`.
+
+<ParamField path="name" type="str" required>
+  The name of the agent. Used for identification in tracing and handoff tool names.
+</ParamField>
+
+<ParamField path="instructions" type="str | Callable[[RunContextWrapper[TContext], Agent[TContext]], str | Awaitable[str]] | None" default="None">
+  The system prompt. Can be a static string or a sync/async callable that receives `(context, agent)` and returns a string. Dynamic instructions let you tailor behavior per-request based on context state.
+
+  ```python
+  def dynamic_instructions(ctx, agent):
+      return f"You are helping user {ctx.context['user_id']}."
+
+  agent = Agent(name="Greeter", instructions=dynamic_instructions)
+  ```
+</ParamField>
+
+<ParamField path="prompt" type="Prompt | DynamicPromptFunction | None" default="None">
+  A Prompt object (or callable returning one) for dynamically configuring instructions and tools outside your code. Only supported with OpenAI models via the Responses API.
+</ParamField>
+
+<ParamField path="handoffs" type="list[Agent[Any] | Handoff[TContext, Any]]" default="[]">
+  Sub-agents this agent can delegate to. You can pass `Agent` instances directly or `Handoff` objects created with `handoff()` for more control.
+</ParamField>
+
+<ParamField path="model" type="str | Model | None" default="None">
+  The model to use for this agent. Accepts a string model name (e.g. `"gpt-4.1"`) or a `Model` interface implementation. If unset, the agent uses the SDK default model (`"gpt-4.1"`).
+</ParamField>
+
+<ParamField path="model_settings" type="ModelSettings" default="ModelSettings()">
+  Per-agent model tuning parameters such as `temperature`, `top_p`, and `max_tokens`. See `ModelSettings` for the full list.
+</ParamField>
+
+<ParamField path="tools" type="list[Tool]" default="[]">
+  The tools this agent can call. Accepts any `Tool` subtype: `FunctionTool`, `FileSearchTool`, `WebSearchTool`, `ComputerTool`, etc.
+</ParamField>
+
+<ParamField path="mcp_servers" type="list[MCPServer]" default="[]">
+  Model Context Protocol servers whose tools are included automatically each run. You must call `server.connect()` before passing a server here and `server.cleanup()` when finished. Consider `MCPServerManager` to co-locate connect/cleanup.
+</ParamField>
+
+<ParamField path="mcp_config" type="MCPConfig" default="{}">
+  Configuration for MCP server integration. Supports `convert_schemas_to_strict` (bool, default `False`) and `failure_error_function` (callable or `None`).
+</ParamField>
+
+<ParamField path="input_guardrails" type="list[InputGuardrail[TContext]]" default="[]">
+  Checks that run in parallel with the agent before it generates a response. Only evaluated for the first agent in a chain (the starting agent).
+</ParamField>
+
+<ParamField path="output_guardrails" type="list[OutputGuardrail[TContext]]" default="[]">
+  Checks that run on the agent's final output. Only evaluated when the agent produces a terminal response.
+</ParamField>
+
+<ParamField path="output_type" type="type[Any] | AgentOutputSchemaBase | None" default="None">
+  The expected output type. When `None`, output is plain `str`. Pass a dataclass, Pydantic model, or `TypedDict` to get structured output. Use `AgentOutputSchema(MyClass, strict_json_schema=False)` for non-strict schemas or subclass `AgentOutputSchemaBase` for fully custom schemas.
+</ParamField>
+
+<ParamField path="hooks" type="AgentHooks[TContext] | None" default="None">
+  Lifecycle callback receiver. Implement `AgentHooks` to observe events like agent start, tool calls, and handoffs.
+</ParamField>
+
+<ParamField path="tool_use_behavior" type='"run_llm_again" | "stop_on_first_tool" | StopAtTools | ToolsToFinalOutputFunction' default='"run_llm_again"'>
+  Controls what happens after tool calls complete:
+
+  - `"run_llm_again"` — default. Tool results are fed back to the LLM for a follow-up response.
+  - `"stop_on_first_tool"` — the first tool call output becomes the final response.
+  - `StopAtTools` — stops when any tool in `stop_at_tool_names` is called; that tool's output becomes the response.
+  - A callable `(RunContextWrapper, list[FunctionToolResult]) -> ToolsToFinalOutputResult` — full custom control.
+
+  This setting applies only to `FunctionTool`s. Hosted tools (web search, file search, etc.) always pass results back to the LLM.
+</ParamField>
+
+<ParamField path="reset_tool_choice" type="bool" default="True">
+  Whether to reset the model's tool-choice setting after a tool is called. Defaults to `True` to prevent infinite tool-call loops.
+</ParamField>
+
+<ParamField path="handoff_description" type="str | None" default="None">
+  A human-readable description of this agent shown to other agents when this agent is used as a handoff target or tool.
+</ParamField>
+
+## Methods
+
+### `clone(**kwargs) -> Agent[TContext]`
+
+Returns a shallow copy of the agent with the given fields replaced. Uses `dataclasses.replace` internally, so mutable attributes like `tools` and `handoffs` are shared unless you pass new lists.
+
+```python
+agent = Agent(name="Base", instructions="You are helpful.")
+specialized = agent.clone(instructions="You are a Python expert.")
+```
+
+### `as_tool(tool_name, tool_description, ...) -> FunctionTool`
+
+Wraps this agent as a callable `FunctionTool` for use inside another agent's `tools` list. Unlike handoffs, the nested agent receives generated input and returns a result — the outer agent retains control.
+
+<ParamField path="tool_name" type="str | None">
+  Name of the tool exposed to the LLM. Defaults to a snake_case version of the agent's name.
+</ParamField>
+
+<ParamField path="tool_description" type="str | None">
+  Description shown to the LLM explaining when to call this tool.
+</ParamField>
+
+<ParamField path="custom_output_extractor" type="Callable[[RunResult | RunResultStreaming], Awaitable[str]] | None" default="None">
+  Custom function to extract the string output from the nested run. Defaults to using the last message.
+</ParamField>
+
+<ParamField path="is_enabled" type="bool | Callable" default="True">
+  Whether this tool is visible to the LLM. Can be a bool or a callable `(context, agent) -> bool`.
+</ParamField>
+
+<ParamField path="on_stream" type="Callable[[AgentToolStreamEvent], None | Awaitable[None]] | None" default="None">
+  Optional callback to receive streaming events from the nested run.
+</ParamField>
+
+<ParamField path="failure_error_function" type="ToolErrorFunction | None" default="default_tool_error_function">
+  Converts run failures into model-visible strings. Pass `None` to re-raise exceptions instead.
+</ParamField>
+
+<ParamField path="needs_approval" type="bool | Callable" default="False">
+  Whether this tool requires human approval before execution.
+</ParamField>
+
+### `get_system_prompt(run_context) -> str | None`
+
+Async method that resolves the agent's instructions to a string. Calls the instructions callable if one is provided.
+
+### `get_all_tools(run_context) -> list[Tool]`
+
+Async method that returns all enabled tools for this agent, including tools fetched from MCP servers.
+
+## Related types
+
+### `AgentBase`
+
+Base dataclass shared by `Agent` and `RealtimeAgent`. Holds `name`, `handoff_description`, `tools`, `mcp_servers`, and `mcp_config`. You typically use `Agent` directly; `AgentBase` is relevant when writing generic code that handles both agent types.
+
+### `StopAtTools`
+
+A `TypedDict` used with `tool_use_behavior`. Tells the agent to stop after any tool in the list is called.
+
+```python
+from agents import Agent
+from agents.agent import StopAtTools
+
+agent = Agent(
+    name="Researcher",
+    tool_use_behavior=StopAtTools(stop_at_tool_names=["finalize_report"]),
+)
+```
+
+<ResponseField name="stop_at_tool_names" type="list[str]" required>
+  Names of tools that, when called, end the agent loop and use that tool's output as the final response.
+</ResponseField>
+
+### `ToolsToFinalOutputResult`
+
+Return type for `ToolsToFinalOutputFunction` callables passed to `tool_use_behavior`.
+
+<ResponseField name="is_final_output" type="bool" required>
+  When `True`, the run loop ends and `final_output` is returned.
+</ResponseField>
+
+<ResponseField name="final_output" type="Any | None" default="None">
+  The value used as the run's final output when `is_final_output` is `True`. Must match the agent's `output_type`.
+</ResponseField>
+
+## Usage examples
+
+### Basic agent with tools
+
+```python
+from agents import Agent, function_tool
+
+@function_tool
+def get_weather(city: str) -> str:
+    """Return current weather for a city."""
+    return f"Sunny in {city}, 22°C"
+
+agent = Agent(
+    name="Weather bot",
+    instructions="You provide weather information.",
+    tools=[get_weather],
+)
+```
+
+### Structured output
+
+```python
+from dataclasses import dataclass
+from agents import Agent
+
+@dataclass
+class Summary:
+    title: str
+    bullet_points: list[str]
+
+agent = Agent(
+    name="Summarizer",
+    instructions="Summarize the user's text.",
+    output_type=Summary,
+)
+```
+
+### Cloning for specialization
+
+```python
+base = Agent(
+    name="Assistant",
+    instructions="You are a helpful assistant.",
+    model="gpt-4.1",
+)
+
+french_agent = base.clone(instructions="You are a helpful assistant. Always reply in French.")
+```

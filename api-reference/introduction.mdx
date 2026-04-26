@@ -1,33 +1,21 @@
 ---
-title: 'Introduction'
-description: 'Example section for showcasing API endpoints'
+title: "API Reference — OpenAI Agents SDK"
+description: "Reference documentation for all public classes, functions, and types in the OpenAI Agents SDK — Agent, Runner, tools, guardrails, tracing, sessions, and more."
 ---
 
-<Note>
-  If you're not looking to build API reference documentation, you can delete
-  this section by removing the api-reference folder.
-</Note>
+The OpenAI Agents SDK exposes a set of Python classes and functions for building multi-agent workflows. Use the navigation on the left to browse the full reference organized by module.
 
-## Welcome
-
-There are two ways to build API documentation: [OpenAPI](https://mintlify.com/docs/api-playground/openapi/setup) and [MDX components](https://mintlify.com/docs/api-playground/mdx/configuration). For the starter kit, we are using the following OpenAPI specification.
-
-<Card
-  title="Plant Store Endpoints"
-  icon="leaf"
-  href="https://github.com/mintlify/starter/blob/main/api-reference/openapi.json"
->
-  View the OpenAPI specification file
-</Card>
-
-## Authentication
-
-All API endpoints are authenticated using Bearer tokens and picked up from the specification file.
-
-```json
-"security": [
-  {
-    "bearerAuth": []
-  }
-]
-```
+<CardGroup cols={2}>
+  <Card title="Agent" icon="robot" href="/api-reference/agent">
+    The core Agent class and constructor parameters.
+  </Card>
+  <Card title="Runner" icon="play" href="/api-reference/runner">
+    Execute agents with run(), run_sync(), and run_streamed().
+  </Card>
+  <Card title="Tools" icon="wrench" href="/api-reference/tools">
+    All tool types: function, hosted, shell, and MCP.
+  </Card>
+  <Card title="Guardrails" icon="shield" href="/api-reference/guardrails">
+    Input, output, and tool guardrail classes and decorators.
+  </Card>
+</CardGroup>

@@ -1,0 +1,329 @@
+---
+title: "Realtime Agents: Low-Latency Voice and Text"
+description: "Build server-side voice agents over WebSocket with the OpenAI Realtime API. Covers RealtimeAgent, RealtimeRunner, turn detection, guardrails, and handoffs."
+---
+
+Realtime agents keep a long-lived WebSocket connection open to the OpenAI Realtime API so the model can process text and audio incrementally, stream audio output, call tools, and handle interruptions without restarting a fresh request on every turn. The Python SDK handles server-side orchestration — tools, approvals, guardrails, handoffs, and telephony integrations — while the transport layer stays open for the duration of the conversation.
+
+<Warning>
+Realtime agents are in beta. Expect some breaking changes as the implementation improves.
+</Warning>
+
+<Note>
+The Python SDK does **not** provide browser WebRTC transport. This page covers Python-managed realtime sessions over server-side WebSockets only. See the [realtime examples](https://github.com/openai/openai-agents-python/tree/main/examples/realtime) for microphone capture and speaker playback code.
+</Note>
+
+## Installation
+
+```bash
+pip install openai-agents
+```
+
+Set your API key before running:
+
+```bash
+export OPENAI_API_KEY="your-api-key-here"
+```
+
+## Core components
+
+<Columns cols={2}>
+  <Card title="RealtimeAgent" icon="robot">
+    Instructions, function tools, output guardrails, and handoffs for one realtime specialist. Model choice is configured at the session level, not per agent.
+  </Card>
+  <Card title="RealtimeRunner" icon="play">
+    Session factory that wires a starting agent to a realtime transport. Returns a `RealtimeSession` when you call `await runner.run()`.
+  </Card>
+  <Card title="RealtimeSession" icon="bolt">
+    A live session that sends input, receives events, tracks history, and executes tools. Keeps local history, background tool execution, guardrail state, and the active agent in sync with the transport layer.
+  </Card>
+  <Card title="RealtimeModel" icon="microchip">
+    Transport abstraction. The default is `OpenAIRealtimeWebSocketModel` for server-side WebSocket connections. Swap in `OpenAIRealtimeSIPModel` for telephony attach flows.
+  </Card>
+</Columns>
+
+## Quickstart
+
+<Steps>
+  <Step title="Import the realtime components">
+    ```python
+    import asyncio
+
+    from agents.realtime import RealtimeAgent, RealtimeRunner
+    ```
+  </Step>
+
+  <Step title="Define the starting agent">
+    ```python
+    agent = RealtimeAgent(
+        name="Assistant",
+        instructions="You are a helpful voice assistant. Keep responses short and conversational.",
+    )
+    ```
+  </Step>
+
+  <Step title="Configure the runner">
+    Use the nested `audio.input` / `audio.output` settings shape for new code. Start with `gpt-realtime-1.5` for new realtime agents.
+
+    ```python
+    runner = RealtimeRunner(
+        starting_agent=agent,
+        config={
+            "model_settings": {
+                "model_name": "gpt-realtime-1.5",
+                "audio": {
+                    "input": {
+                        "format": "pcm16",
+                        "transcription": {"model": "gpt-4o-mini-transcribe"},
+                        "turn_detection": {
+                            "type": "semantic_vad",
+                            "interrupt_response": True,
+                        },
+                    },
+                    "output": {
+                        "format": "pcm16",
+                        "voice": "ash",
+                    },
+                },
+            }
+        },
+    )
+    ```
+  </Step>
+
+  <Step title="Start the session and handle events">
+    `runner.run()` returns a `RealtimeSession`. The connection opens when you enter the session context.
+
+    ```python
+    async def main() -> None:
+        session = await runner.run()
+
+        async with session:
+            await session.send_message("Say hello in one short sentence.")
+
+            async for event in session:
+                if event.type == "audio":
+                    # Forward or play event.audio.data.
+                    pass
+                elif event.type == "history_added":
+                    print(event.item)
+                elif event.type == "agent_end":
+                    # One assistant turn finished.
+                    break
+                elif event.type == "error":
+                    print(f"Error: {event.error}")
+
+
+    if __name__ == "__main__":
+        asyncio.run(main())
+    ```
+  </Step>
+</Steps>
+
+## Inputs and outputs
+
+### Sending text
+
+`session.send_message()` accepts a plain string or a structured realtime message. Structured messages are the main way to include image input:
+
+```python
+from agents.realtime import RealtimeUserInputMessage
+
+await session.send_message("Summarize what we discussed so far.")
+
+message: RealtimeUserInputMessage = {
+    "type": "message",
+    "role": "user",
+    "content": [
+        {"type": "input_text", "text": "Describe this image."},
+        {"type": "input_image", "image_url": image_data_url, "detail": "high"},
+    ],
+}
+await session.send_message(message)
+```
+
+### Sending audio
+
+Stream raw audio bytes with `session.send_audio()`:
+
+```python
+await session.send_audio(audio_bytes)
+```
+
+To commit the audio buffer and mark the end of a turn when server-side turn detection is disabled:
+
+```python
+await session.send_audio(audio_bytes, commit=True)
+```
+
+## Turn detection and interruptions
+
+Configure automatic turn detection inside `audio.input.turn_detection`. The `semantic_vad` type detects natural speech pauses and can automatically interrupt the model when the user starts speaking:
+
+```python
+"turn_detection": {
+    "type": "semantic_vad",
+    "interrupt_response": True,
+}
+```
+
+When the user interrupts the assistant, the session emits `audio_interrupted` and updates history so the server-side conversation stays aligned with what the user actually heard. For telephony scenarios where playback is delayed, use `RealtimePlaybackTracker` so interruption truncation is based on actual playback progress rather than assuming all generated audio has been heard.
+
+<Tip>
+The Twilio example at [`examples/realtime/twilio/twilio_handler.py`](https://github.com/openai/openai-agents-python/tree/main/examples/realtime/twilio/twilio_handler.py) demonstrates the playback tracker pattern for delayed playback scenarios.
+</Tip>
+
+## Session events
+
+`RealtimeSession` emits higher-level SDK events. The most useful for UI state are `history_added` and `history_updated`.
+
+| Event | When it fires |
+|---|---|
+| `audio`, `audio_end`, `audio_interrupted` | Audio output chunks, end of audio, interruption |
+| `agent_start`, `agent_end` | Agent turn begins or ends |
+| `tool_start`, `tool_end`, `tool_approval_required` | Tool lifecycle |
+| `handoff` | Active agent changed |
+| `history_added`, `history_updated` | Session history changed |
+| `guardrail_tripped` | Output guardrail triggered |
+| `error` | Session-level error |
+
+## Function tools
+
+Realtime agents support function tools during live conversations:
+
+```python
+from agents import function_tool
+
+
+@function_tool
+def get_weather(city: str) -> str:
+    """Get current weather for a city."""
+    return f"The weather in {city} is sunny, 72F."
+
+
+agent = RealtimeAgent(
+    name="Assistant",
+    instructions="You can answer weather questions.",
+    tools=[get_weather],
+)
+```
+
+## Tool approvals
+
+Function tools can require human approval before execution. The session emits `tool_approval_required` and pauses until you call `approve_tool_call()` or `reject_tool_call()`:
+
+```python
+async for event in session:
+    if event.type == "tool_approval_required":
+        await session.approve_tool_call(event.call_id)
+```
+
+## Handoffs
+
+Realtime handoffs let one agent transfer the live conversation to a specialist:
+
+```python
+from agents.realtime import RealtimeAgent, realtime_handoff
+
+billing_agent = RealtimeAgent(
+    name="Billing Support",
+    instructions="You specialize in billing issues.",
+)
+
+main_agent = RealtimeAgent(
+    name="Customer Service",
+    instructions="Triage the request and hand off when needed.",
+    handoffs=[realtime_handoff(billing_agent, tool_description="Transfer to billing support")],
+)
+```
+
+`realtime_handoff(...)` lets you customize names, descriptions, validation, callbacks, and availability. Bare `RealtimeAgent` references in `handoffs` are auto-wrapped.
+
+<Note>
+Realtime handoffs do **not** support the regular handoff `input_filter`.
+</Note>
+
+## Output guardrails
+
+Only output guardrails are supported for realtime agents. They run on debounced transcript accumulation rather than on every partial token, and emit `guardrail_tripped` instead of raising an exception:
+
+```python
+from agents.guardrail import GuardrailFunctionOutput, OutputGuardrail
+
+
+def sensitive_data_check(context, agent, output):
+    return GuardrailFunctionOutput(
+        tripwire_triggered="password" in output,
+        output_info=None,
+    )
+
+
+agent = RealtimeAgent(
+    name="Assistant",
+    instructions="...",
+    output_guardrails=[OutputGuardrail(guardrail_function=sensitive_data_check)],
+)
+```
+
+Use `guardrails_settings.debounce_text_length` on the runner config to control how much transcript accumulates before guardrails run.
+
+## SIP and telephony
+
+The Python SDK includes a first-class SIP attach flow via `OpenAIRealtimeSIPModel`. Use it when a call arrives through the Realtime Calls API and you want to attach an agent session to the resulting `call_id`:
+
+```python
+from agents.realtime import RealtimeRunner
+from agents.realtime.openai_realtime import OpenAIRealtimeSIPModel
+
+runner = RealtimeRunner(starting_agent=agent, model=OpenAIRealtimeSIPModel())
+
+async with await runner.run(
+    model_config={
+        "call_id": call_id_from_webhook,
+    }
+) as session:
+    async for event in session:
+        ...
+```
+
+## Key session settings
+
+<AccordionGroup>
+  <Accordion title="Audio settings">
+    - `audio.input.format`, `audio.output.format` — PCM16 is the standard format
+    - `audio.input.transcription` — model used for speech-to-text transcription
+    - `audio.input.noise_reduction` — optional noise reduction on input audio
+    - `audio.output.voice`, `audio.output.speed` — voice and speed for TTS output
+  </Accordion>
+  <Accordion title="Turn and tool settings">
+    - `audio.input.turn_detection` — `semantic_vad` or `server_vad` for automatic turn detection
+    - `tool_choice` — control how the model selects tools
+    - `async_tool_calls` — run tool calls concurrently
+    - `tool_error_formatter` — custom error messages for tool failures
+  </Accordion>
+  <Accordion title="Connection options">
+    Pass `model_config` to `runner.run()` for custom endpoints. When using Azure OpenAI, pass a GA Realtime endpoint URL and explicit headers:
+
+    ```python
+    session = await runner.run(
+        model_config={
+            "url": "wss://<your-resource>.openai.azure.com/openai/v1/realtime?model=<deployment-name>",
+            "headers": {"api-key": "<your-azure-api-key>"},
+        }
+    )
+    ```
+
+    If you pass `headers` explicitly, the SDK will **not** inject an `Authorization` header for you.
+  </Accordion>
+</AccordionGroup>
+
+## Further reading
+
+<Columns cols={2}>
+  <Card title="Realtime examples" icon="code" href="https://github.com/openai/openai-agents-python/tree/main/examples/realtime">
+    Web apps, CLI audio loops, Twilio Media Streams, and SIP integrations.
+  </Card>
+  <Card title="OpenAI Realtime API" icon="book" href="https://platform.openai.com/docs/guides/realtime">
+    Full Realtime API reference including audio formats, events, and session configuration.
+  </Card>
+</Columns>
